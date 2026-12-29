@@ -246,6 +246,97 @@
         "roundNumber",
         "createdAt"
       ]
+    },
+    "LiveSinging": {
+      "title": "LiveSinging",
+      "description": "Real-time Antakshari song detection, singer metadata, voice activity, and synchronized lyrics overlay shared across all cars",
+      "type": "object",
+      "properties": {
+        "roomId": {
+          "type": "string",
+          "maxLength": 6,
+          "pattern": "^[A-HJ-NP-Z2-9]{6}$"
+        },
+        "active": {
+          "type": "boolean"
+        },
+        "broadcasterUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "broadcasterName": {
+          "type": "string",
+          "maxLength": 30
+        },
+        "carLabel": {
+          "type": "string",
+          "maxLength": 30
+        },
+        "teamName": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "teamColor": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "isVoiceDetected": {
+          "type": "boolean"
+        },
+        "heardText": {
+          "type": "string",
+          "maxLength": 220
+        },
+        "songTitle": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "artistName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "albumName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "artworkUrl": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "lyricsSource": {
+          "type": "string",
+          "maxLength": 30
+        },
+        "lyricsText": {
+          "type": "string",
+          "maxLength": 12000
+        },
+        "currentLineIndex": {
+          "type": "integer"
+        },
+        "updatedAt": {
+          "type": "timestamp"
+        }
+      },
+      "required": [
+        "roomId",
+        "active",
+        "broadcasterUid",
+        "broadcasterName",
+        "carLabel",
+        "teamName",
+        "teamColor",
+        "isVoiceDetected",
+        "heardText",
+        "songTitle",
+        "artistName",
+        "albumName",
+        "artworkUrl",
+        "lyricsSource",
+        "lyricsText",
+        "currentLineIndex",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -260,6 +351,10 @@
     "/rooms/{roomId}/memories/{memoryId}": {
       "schema": "GameMemory",
       "description": "Family trip song and movie memory timeline per room"
+    },
+    "/rooms/{roomId}/liveSinging/{docId}": {
+      "schema": "LiveSinging",
+      "description": "Real-time Antakshari live singing status, detected song & singer, and synced lyrics overlay"
     }
   }
 }

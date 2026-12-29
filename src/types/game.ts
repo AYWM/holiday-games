@@ -117,6 +117,26 @@ export interface GameMemory {
   createdAt: FirestoreTime;
 }
 
+export interface LiveSingingState {
+  roomId: string;
+  active: boolean;
+  broadcasterUid: string;
+  broadcasterName: string;
+  carLabel: string;
+  teamName: string;
+  teamColor: string;
+  isVoiceDetected: boolean;
+  heardText: string;
+  songTitle: string;
+  artistName: string;
+  albumName: string;
+  artworkUrl: string;
+  lyricsSource: string;
+  lyricsText: string;
+  currentLineIndex: number;
+  updatedAt: FirestoreTime;
+}
+
 export const TEAM_PALETTE: { name: string; color: string }[] = [
   { name: 'Marigold', color: '#D96B27' },
   { name: 'Eucalyptus', color: '#1F7A6E' },

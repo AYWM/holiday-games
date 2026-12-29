@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   Check,
   Lightbulb,
+  Mic,
   Pause,
   Play,
   RotateCw,
@@ -11,7 +12,7 @@ import {
 } from 'lucide-react';
 import { serverTimestamp } from 'firebase/firestore';
 import type { User } from 'firebase/auth';
-import type { GameRoom } from '../types/game';
+import type { GameRoom, LiveSingingState } from '../types/game';
 import {
   ANTAKSHARI_THEMES,
   extractLastSingableLetter,
@@ -21,7 +22,9 @@ import {
 } from '../data/antakshariData';
 import {
   addGameMemory,
+  clearLiveSinging,
   getDisplayFirstName,
+  subscribeToLiveSinging,
   toMillis,
   updateGameRoom,
 } from '../lib/roomService';
@@ -32,6 +35,7 @@ import {
   playTick,
   playTimeUpChime,
 } from '../lib/sound';
+import { LiveLyricsOverlay } from './LiveLyricsOverlay';
 
 interface AntakshariStageProps {
   room: GameRoom;
@@ -43,19 +47,36 @@ export const AntakshariStage: React.FC<AntakshariStageProps> = ({ room, user, on
   const [showHints, setShowHints] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [songInput, setSongInput] = useState('');
+  const [preferredLetter, setPreferredLetter] = useState<string | null>(null);
+  const [broadcasterOpen, setBroadcasterOpen] = useState(false);
+  const [liveSinging, setLiveSinging] = useState<LiveSingingState | null>(null);
   const [saving, setSaving] = useState(false);
   const [remaining, setRemaining] = useState<number | null>(null);
   const lastTickRef = useRef<number | null>(null);
 
   const activeTeam = room.teams[room.activeTeamIndex] || room.teams[0];
+  const me = room.members?.[user.uid];
+  const myCar = me?.carLabel || 'Family Car';
   const letterEntry = getLetterEntry(room.antakshari.currentLetter);
-  const suggestedLetter = extractLastSingableLetter(songInput);
+  const suggestedLetter = extractLastSingableLetter(songInput) || preferredLetter;
   const isOwner = room.ownerId === user.uid;
   const canControlTurn = room.teamMode === 'single' || isOwner;
   const runSec = room.timerRunSeconds > 0 ? room.timerRunSeconds : room.timerSeconds;
 
   useEffect(() => {
+    const unsub = subscribeToLiveSinging(
+      room.code,
+      (state) => setLiveSinging(state),
+      () => {
+        // Non-fatal: room continues cleanly without live lyrics overlay
+      },
+    );
+    return () => unsub();
+  }, [room.code]);
+
+  useEffect(() => {
     setShowHints(false);
+    setBroadcasterOpen(false);
   }, [room.antakshari.currentLetter, room.roundNumber]);
 
   useEffect(() => {
@@ -228,7 +249,15 @@ export const AntakshariStage: React.FC<AntakshariStageProps> = ({ room, user, on
         roundNumber: room.roundNumber + 1,
       });
 
+      if (liveSinging?.active) {
+        await clearLiveSinging(room.code, user, activeTeam.name, activeTeam.color, myCar).catch(
+          () => {},
+        );
+      }
+
       setSongInput('');
+      setPreferredLetter(null);
+      setBroadcasterOpen(false);
       setPickerOpen(false);
     } catch (err) {
       onError(err instanceof Error ? err.message : 'Unable to save song turn right now.');
@@ -263,12 +292,30 @@ export const AntakshariStage: React.FC<AntakshariStageProps> = ({ room, user, on
               : `${activeTeam.name} passed — ${room.teams[nextTeamIndex].name} takes "${nextLetter}"`,
         },
       });
+      if (liveSinging?.active) {
+        await clearLiveSinging(room.code, user, activeTeam.name, activeTeam.color, myCar).catch(
+          () => {},
+        );
+      }
+      setBroadcasterOpen(false);
     } catch (err) {
       onError(err instanceof Error ? err.message : 'Unable to pass turn right now.');
     } finally {
       setSaving(false);
     }
   };
+
+  const handleOpenNextLetterPicker = () => {
+    playSoftPop();
+    if (!songInput && liveSinging?.songTitle) {
+      setSongInput(liveSinging.songTitle.slice(0, 90));
+    }
+    setPickerOpen(true);
+  };
+
+  const showLiveOverlay =
+    broadcasterOpen ||
+    Boolean(liveSinging && liveSinging.active && liveSinging.broadcasterUid !== user.uid);
 
   return (
     <>
@@ -288,7 +335,7 @@ export const AntakshariStage: React.FC<AntakshariStageProps> = ({ room, user, on
         )}
 
         <div
-          className="letter-stage"
+          className={`letter-stage ${showLiveOverlay ? 'is-compact' : ''}`}
           onClick={canControlTurn ? handleSpinNewLetter : undefined}
           role={canControlTurn ? 'button' : undefined}
           tabIndex={canControlTurn ? 0 : undefined}
@@ -327,9 +374,63 @@ export const AntakshariStage: React.FC<AntakshariStageProps> = ({ room, user, on
             </div>
           ))}
 
-        <p className="last-action-note">{room.antakshari.lastAction}</p>
+        {/* Live Voice Detection & Multi-Car Synced Lyrics Overlay */}
+        <LiveLyricsOverlay
+          room={room}
+          user={user}
+          liveSinging={liveSinging}
+          broadcasterOpen={broadcasterOpen}
+          canControlTurn={canControlTurn}
+          onCloseBroadcaster={() => setBroadcasterOpen(false)}
+          onFinishWithSong={(detectedTitle, detectedLetter) => {
+            setSongInput(detectedTitle.slice(0, 90));
+            setPreferredLetter(detectedLetter);
+            setPickerOpen(true);
+          }}
+          onError={onError}
+        />
 
-        <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap', justifyContent: 'center' }}>
+        {!showLiveOverlay && (
+          <p className="last-action-note">{room.antakshari.lastAction}</p>
+        )}
+
+        <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', justifyContent: 'center', alignItems: 'center' }}>
+          {!broadcasterOpen && (() => {
+            const otherActive = Boolean(
+              liveSinging && liveSinging.active && liveSinging.broadcasterUid !== user.uid,
+            );
+            const otherFresh =
+              otherActive && liveSinging
+                ? Date.now() - toMillis(liveSinging.updatedAt) <= 15000
+                : false;
+            const canTakeMic =
+              !otherActive || room.teamMode === 'single' || isOwner || !otherFresh;
+
+            if (!canTakeMic && liveSinging) {
+              return (
+                <span className="meta-chip">
+                  <Mic size={13} style={{ verticalAlign: '-2px', marginRight: 5 }} />
+                  {liveSinging.broadcasterName} has the mic
+                </span>
+              );
+            }
+
+            return (
+              <button
+                id="antakshari-live-lyrics-btn"
+                type="button"
+                className="live-mic-pill"
+                onClick={() => {
+                  playSoftPop();
+                  setBroadcasterOpen(true);
+                }}
+              >
+                <Mic size={15} />
+                {otherActive ? 'Take Mic & Detect Lyrics' : 'Sing & Show Live Lyrics'}
+              </button>
+            );
+          })()}
+
           <button
             type="button"
             onClick={() => setShowHints((prev) => !prev)}
@@ -401,10 +502,7 @@ export const AntakshariStage: React.FC<AntakshariStageProps> = ({ room, user, on
               id="antakshari-sang-btn"
               type="button"
               className="btn btn-primary btn-lg"
-              onClick={() => {
-                playSoftPop();
-                setPickerOpen(true);
-              }}
+              onClick={handleOpenNextLetterPicker}
               disabled={saving}
             >
               <Check size={20} strokeWidth={2.8} />
@@ -423,7 +521,7 @@ export const AntakshariStage: React.FC<AntakshariStageProps> = ({ room, user, on
           </div>
         ) : (
           <p className="subtle-footer">
-            Sing along! {room.ownerName} (Host) updates scores &amp; picks the next letter
+            Sing along or tap <strong>Sing &amp; Show Live Lyrics</strong> · {room.ownerName} (Host) updates scores
           </p>
         )}
       </div>

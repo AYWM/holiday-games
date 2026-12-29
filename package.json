@@ -16,6 +16,7 @@
   },
   "devDependencies": {
     "@firebase/eslint-plugin-security-rules": "0.0.2",
+    "@ricky0123/vad-web": "^0.0.31",
     "@types/express": "^5.0.0",
     "@types/react": "^19.0.8",
     "@types/react-dom": "^19.0.3",
@@ -23,6 +24,7 @@
     "eslint": "^9.0.0",
     "firebase": "^11.4.0",
     "lucide-react": "^0.475.0",
+    "onnxruntime-web": "^1.31.1",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
     "typescript": "^5.7.3",

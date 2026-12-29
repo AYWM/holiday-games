@@ -17,6 +17,7 @@ import { serverTimestamp } from 'firebase/firestore';
 import type { User } from 'firebase/auth';
 import type { GameMemory, GameRoom, GameType } from '../types/game';
 import {
+  clearLiveSinging,
   deleteGameRoom,
   formatRoomCode,
   getDisplayFirstName,
@@ -106,7 +107,13 @@ export const RoomStage: React.FC<RoomStageProps> = ({
     playSoftPop();
     const freshLetter = pickRandomLetter();
     const startTimer = target === 'antakshari' && room.timerSeconds > 0;
+    const activeTeam = room.teams[room.activeTeamIndex] || room.teams[0];
     try {
+      if (room.gameType === 'antakshari') {
+        await clearLiveSinging(room.code, user, activeTeam.name, activeTeam.color, myCar).catch(
+          () => {},
+        );
+      }
       await updateGameRoom(room.code, {
         gameType: target,
         timerRunSeconds: startTimer ? room.timerSeconds : 0,

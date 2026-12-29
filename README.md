@@ -6,7 +6,8 @@ A warm, zero-clutter, real-time multiplayer family game hub designed for living 
 
 ### 1. Antakshari (Singing Songs)
 - **Full-Focus Stage**: Giant editorial letter display (with Hindi Devanagari script right underneath) so everyone in the car can read it at a glance.
-- **Smart Ending-Letter Detection**: Type the song or last line sung (optional) to auto-detect the next singable letter and build a shared **Trip Playlist**.
+- **Live Song & Singer Detection + Synced Lyrics Overlay**: Tap **Sing & Show Live Lyrics** to use open-source **Silero VAD** (`@ricky0123/vad-web`) voice detection and continuous Hinglish/Hindi/English recognition to identify the song & singer via **LRCLIB**, **iTunes**, and **Lyrics.ovh**, then stream a live karaoke-style lyrics spotlight and dancing voice equalizer to **every connected team & car in real time**.
+- **Smart Ending-Letter Detection**: Type or auto-fill the song sung to detect the next singable letter and build a shared **Trip Playlist**.
 - **Song Hints & Theme Twists**: One-tap Bollywood + English song ideas for every singable letter, plus spontaneous theme rounds (*Road Trip & Travel*, *90s Bollywood Classics*, *Rain & Monsoon*, *Kids & Sing-Along*).
 - **1-Team Co-op or Multi-Team**: Play together for a family streak or compete across 2–6 teams / cars.
 

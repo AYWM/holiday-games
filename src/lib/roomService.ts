@@ -23,6 +23,7 @@ import type {
   GameMemory,
   GameRoom,
   GameType,
+  LiveSingingState,
   RoomMember,
   Team,
   TeamMode,
@@ -309,8 +310,8 @@ export async function updateGameRoom(
 export async function deleteGameRoom(code: string): Promise<void> {
   try {
     // Clean up child subcollections while parent room still exists for owner rules
-    const secretRef = doc(db, 'rooms', code, 'secrets', 'current');
-    await deleteDoc(secretRef).catch(() => {});
+    await deleteDoc(doc(db, 'rooms', code, 'secrets', 'current')).catch(() => {});
+    await deleteDoc(doc(db, 'rooms', code, 'liveSinging', 'current')).catch(() => {});
 
     const memSnap = await getDocs(collection(db, 'rooms', code, 'memories'));
     await Promise.all(memSnap.docs.map((d) => deleteDoc(d.ref)));
@@ -333,6 +334,59 @@ export async function writeCharadesSecret(
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, `rooms/${secret.roomId}/secrets/current`);
   }
+}
+
+export async function writeLiveSinging(
+  state: Omit<LiveSingingState, 'updatedAt'>,
+): Promise<void> {
+  const ref = doc(db, 'rooms', state.roomId, 'liveSinging', 'current');
+  try {
+    await setDoc(ref, {
+      ...state,
+      broadcasterName: state.broadcasterName.slice(0, 30),
+      carLabel: state.carLabel.slice(0, 30),
+      teamName: state.teamName.slice(0, 32),
+      teamColor: state.teamColor.slice(0, 20),
+      heardText: state.heardText.slice(0, 220),
+      songTitle: state.songTitle.slice(0, 120),
+      artistName: state.artistName.slice(0, 120),
+      albumName: state.albumName.slice(0, 120),
+      artworkUrl: state.artworkUrl.startsWith('https://') ? state.artworkUrl.slice(0, 300) : '',
+      lyricsSource: state.lyricsSource.slice(0, 30),
+      lyricsText: state.lyricsText.slice(0, 12000),
+      currentLineIndex: Math.max(0, Math.min(300, Math.floor(state.currentLineIndex))),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `rooms/${state.roomId}/liveSinging/current`);
+  }
+}
+
+export async function clearLiveSinging(
+  roomId: string,
+  user: User,
+  teamName: string,
+  teamColor: string,
+  carLabel = '',
+): Promise<void> {
+  await writeLiveSinging({
+    roomId,
+    active: false,
+    broadcasterUid: user.uid,
+    broadcasterName: getDisplayFirstName(user),
+    carLabel: carLabel.slice(0, 30),
+    teamName: teamName.slice(0, 32),
+    teamColor: teamColor.slice(0, 20),
+    isVoiceDetected: false,
+    heardText: '',
+    songTitle: '',
+    artistName: '',
+    albumName: '',
+    artworkUrl: '',
+    lyricsSource: '',
+    lyricsText: '',
+    currentLineIndex: 0,
+  });
 }
 
 export async function addGameMemory(
@@ -457,6 +511,29 @@ export function subscribeToCharadesSecret(
     (err) => {
       try {
         handleFirestoreError(err, OperationType.GET, `rooms/${code}/secrets/current`);
+      } catch (wrapped) {
+        onError(wrapped);
+      }
+    },
+  );
+}
+
+export function subscribeToLiveSinging(
+  code: string,
+  onData: (state: LiveSingingState | null) => void,
+  onError: (err: unknown) => void,
+): Unsubscribe {
+  const ref = doc(db, 'rooms', code, 'liveSinging', 'current');
+  return onSnapshot(
+    ref,
+    (snap) => {
+      onData(
+        snap.exists() ? (snap.data({ serverTimestamps: 'estimate' }) as LiveSingingState) : null,
+      );
+    },
+    (err) => {
+      try {
+        handleFirestoreError(err, OperationType.GET, `rooms/${code}/liveSinging/current`);
       } catch (wrapped) {
         onError(wrapped);
       }

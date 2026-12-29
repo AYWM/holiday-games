@@ -76,6 +76,27 @@ rules_version = '2';
 //   - roundNumber: int (required, 1..100000, <= parent room roundNumber)
 //   - createdAt: timestamp (required, == request.time)
 //
+// Subcollection: /rooms/{roomId}/liveSinging/{docId}
+// Document ID: strictly 'current'
+// Fields (17 exact keys):
+//   - roomId: string (required, immutable, == roomId, matches ^[A-HJ-NP-Z2-9]{6}$)
+//   - active: bool (required; when false, all playback/transcript/lyrics fields must be cleanly empty/0/false)
+//   - broadcasterUid: string (required, size 1..128, == request.auth.uid on create/update)
+//   - broadcasterName: string (required, size 1..30)
+//   - carLabel: string (required, size 0..30)
+//   - teamName: string (required, size 1..32, must match same team's (teamName, teamColor) pair in parent room teams)
+//   - teamColor: string (required, hex #RRGGBB, must match same team's (teamName, teamColor) pair in parent room teams)
+//   - isVoiceDetected: bool (required)
+//   - heardText: string (required, size 0..220)
+//   - songTitle: string (required, size 0..120)
+//   - artistName: string (required, size 0..120)
+//   - albumName: string (required, size 0..120)
+//   - artworkUrl: string (required, size 0..300, '' or ^https://.*)
+//   - lyricsSource: string (required, enum: '' | 'lrclib' | 'lyrics.ovh')
+//   - lyricsText: string (required, size 0..12000)
+//   - currentLineIndex: int (required, 0..300)
+//   - updatedAt: timestamp (required, == request.time on create/update)
+//
 // ===============================================================
 // Access Matrix
 // ===============================================================
@@ -112,6 +133,15 @@ rules_version = '2';
 //   - create: authenticated room member (teamMode == 'single' or room owner), cross-validated against parent room
 //       gameType, roundNumber, matching (teamName, teamColor) pair, points in [0, 10], and createdAt == request.time
 //   - update: denied (false — immutable trip timeline)
+//   - delete: parent room owner only (parent room must exist)
+//
+// /rooms/{roomId}/liveSinging/{docId} (only docId == 'current'):
+//   - get: authenticated room members only (null-safe on absent doc)
+//   - list: denied (false)
+//   - create: authenticated room member during active Antakshari (status != 'finished', gameType == 'antakshari'),
+//       broadcasterUid == auth.uid, valid 17-key schema & parent team match
+//   - update: authenticated room member during active Antakshari, immutable roomId, broadcasterUid == auth.uid,
+//       authorized when current broadcaster, room owner, inactive stream, single-team mode, or stale (> 15s)
 //   - delete: parent room owner only (parent room must exist)
 //
 // All other paths: denied by default.
@@ -152,6 +182,10 @@ service cloud.firestore {
 
     function isValidRoomCode(code) {
       return code is string && code.matches('^[A-HJ-NP-Z2-9]{6}$');
+    }
+
+    function isValidHexColor(color) {
+      return color is string && color.matches('^#[0-9A-Fa-f]{6}$');
     }
 
     function isValidMovieCategory(cat) {
@@ -835,6 +869,72 @@ service cloud.firestore {
         && d.createdAt is timestamp && d.createdAt == request.time;
     }
 
+    function isValidLiveSinging(d, roomId, teams) {
+      return d.keys().hasOnly([
+          'roomId', 'active', 'broadcasterUid', 'broadcasterName', 'carLabel',
+          'teamName', 'teamColor', 'isVoiceDetected', 'heardText', 'songTitle',
+          'artistName', 'albumName', 'artworkUrl', 'lyricsSource', 'lyricsText',
+          'currentLineIndex', 'updatedAt'
+        ])
+        && d.keys().size() == 17
+        && d.roomId == roomId && isValidRoomCode(d.roomId)
+        && d.active is bool
+        && d.broadcasterUid is string && d.broadcasterUid.size() >= 1 && d.broadcasterUid.size() <= 128
+        && d.broadcasterName is string && d.broadcasterName.size() >= 1 && d.broadcasterName.size() <= 30
+        && d.carLabel is string && d.carLabel.size() <= 30
+        && d.teamName is string && d.teamName.size() >= 1 && d.teamName.size() <= 32
+        && isValidHexColor(d.teamColor)
+        && isTeamNameAndColorInTeams(d.teamName, d.teamColor, teams)
+        && d.isVoiceDetected is bool
+        && d.heardText is string && d.heardText.size() <= 220
+        && d.songTitle is string && d.songTitle.size() <= 120
+        && d.artistName is string && d.artistName.size() <= 120
+        && d.albumName is string && d.albumName.size() <= 120
+        && d.artworkUrl is string && d.artworkUrl.size() <= 300 && (d.artworkUrl == '' || d.artworkUrl.matches('^https://.*'))
+        && d.lyricsSource is string && d.lyricsSource in ['', 'lrclib', 'lyrics.ovh']
+        && d.lyricsText is string && d.lyricsText.size() <= 12000
+        && d.currentLineIndex is int && d.currentLineIndex >= 0 && d.currentLineIndex <= 300
+        && d.updatedAt is timestamp && d.updatedAt == request.time
+        && (
+          d.active == true
+          || (
+            d.isVoiceDetected == false
+            && d.heardText == ''
+            && d.songTitle == ''
+            && d.artistName == ''
+            && d.albumName == ''
+            && d.artworkUrl == ''
+            && d.lyricsSource == ''
+            && d.lyricsText == ''
+            && d.currentLineIndex == 0
+          )
+        );
+    }
+
+    function isValidLiveSingingCreate(roomId) {
+      let room = getRoom(roomId).data;
+      return room.status != 'finished'
+        && room.gameType == 'antakshari'
+        && request.resource.data.broadcasterUid == request.auth.uid
+        && isValidLiveSinging(request.resource.data, roomId, room.teams);
+    }
+
+    function isValidLiveSingingUpdate(roomId) {
+      let room = getRoom(roomId).data;
+      return room.status != 'finished'
+        && room.gameType == 'antakshari'
+        && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['roomId'])
+        && request.resource.data.broadcasterUid == request.auth.uid
+        && (
+          resource.data.broadcasterUid == request.auth.uid
+          || isOwner(room.ownerId)
+          || resource.data.active == false
+          || room.teamMode == 'single'
+          || request.time.toMillis() - resource.data.updatedAt.toMillis() > 15000
+        )
+        && isValidLiveSinging(request.resource.data, roomId, room.teams);
+    }
+
     // ===============================================================
     // Collection Rules
     // ===============================================================
@@ -943,6 +1043,30 @@ service cloud.firestore {
         allow update: if false;
 
         allow delete: if isAuthenticated()
+          && exists(roomPath(roomId))
+          && isOwner(getRoom(roomId).data.ownerId);
+      }
+
+      // Real-time Antakshari live singing detection & synced lyrics overlay.
+      match /liveSinging/{docId} {
+        allow get: if isAuthenticated()
+          && docId == 'current'
+          && isRoomMember(roomId);
+
+        allow list: if false;
+
+        allow create: if isAuthenticated()
+          && docId == 'current'
+          && isRoomMember(roomId)
+          && isValidLiveSingingCreate(roomId);
+
+        allow update: if isAuthenticated()
+          && docId == 'current'
+          && isRoomMember(roomId)
+          && isValidLiveSingingUpdate(roomId);
+
+        allow delete: if isAuthenticated()
+          && docId == 'current'
           && exists(roomPath(roomId))
           && isOwner(getRoom(roomId).data.ownerId);
       }
