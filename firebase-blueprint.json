@@ -1,0 +1,265 @@
+{
+  "entities": {
+    "GameRoom": {
+      "title": "GameRoom",
+      "description": "A live family holiday game room synced in real time across devices and cars",
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string",
+          "description": "6-character uppercase room join code",
+          "maxLength": 6,
+          "pattern": "^[A-HJ-NP-Z2-9]{6}$"
+        },
+        "name": {
+          "type": "string",
+          "description": "Friendly holiday or road-trip room name",
+          "maxLength": 60
+        },
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the room host",
+          "maxLength": 128
+        },
+        "ownerName": {
+          "type": "string",
+          "description": "First display name of the host",
+          "maxLength": 30
+        },
+        "gameType": {
+          "type": "string",
+          "description": "Active game mode: antakshari or charades",
+          "enum": ["antakshari", "charades"]
+        },
+        "status": {
+          "type": "string",
+          "description": "Lifecycle phase of the room",
+          "enum": ["lobby", "playing", "finished"]
+        },
+        "teamMode": {
+          "type": "string",
+          "description": "Single-team cooperative mode or multi-team competition",
+          "enum": ["single", "multi"]
+        },
+        "teams": {
+          "type": "array",
+          "description": "1 to 6 participating teams with live scores"
+        },
+        "memberUids": {
+          "type": "array",
+          "description": "List of Firebase Auth UIDs belonging to this room"
+        },
+        "members": {
+          "type": "array",
+          "description": "Participant display names, optional car labels, and team assignments"
+        },
+        "activeTeamIndex": {
+          "type": "integer",
+          "description": "Zero-based index into teams for the current turn"
+        },
+        "roundNumber": {
+          "type": "integer",
+          "description": "Current round counter"
+        },
+        "timerSeconds": {
+          "type": "integer",
+          "description": "Configured per-turn timer duration in seconds (0 disables timer)"
+        },
+        "timerRunSeconds": {
+          "type": "integer",
+          "description": "Duration in seconds for the current running or paused timer segment"
+        },
+        "timerStartedAt": {
+          "type": "timestamp",
+          "description": "Server timestamp when the active timer segment started, or null if idle/paused"
+        },
+        "timerPausedRemaining": {
+          "type": "integer",
+          "description": "Seconds remaining when paused, or null if not paused"
+        },
+        "antakshari": {
+          "type": "object",
+          "description": "Live state for Antakshari (current letter, theme twist, streak, last turn summary)"
+        },
+        "charades": {
+          "type": "object",
+          "description": "Public safe state for Dumb Charades (selected packs, phase, actor UID/name, non-spoiler hint, revealed movie after round ends)"
+        },
+        "lastReaction": {
+          "type": "object",
+          "description": "Latest live emoji reaction sent across cars with senderUid and server timestamp"
+        },
+        "createdAt": {
+          "type": "timestamp",
+          "description": "Server creation timestamp"
+        },
+        "updatedAt": {
+          "type": "timestamp",
+          "description": "Server last-update timestamp"
+        }
+      },
+      "required": [
+        "code",
+        "name",
+        "ownerId",
+        "ownerName",
+        "gameType",
+        "status",
+        "teamMode",
+        "teams",
+        "memberUids",
+        "members",
+        "activeTeamIndex",
+        "roundNumber",
+        "timerSeconds",
+        "timerRunSeconds",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CharadesSecret": {
+      "title": "CharadesSecret",
+      "description": "Private secret movie prompt readable only by the active actor and sender until revealed",
+      "type": "object",
+      "properties": {
+        "roomId": {
+          "type": "string",
+          "description": "Parent room code",
+          "maxLength": 6,
+          "pattern": "^[A-HJ-NP-Z2-9]{6}$"
+        },
+        "actorUid": {
+          "type": "string",
+          "description": "UID of the player acting out this movie",
+          "maxLength": 128
+        },
+        "senderUid": {
+          "type": "string",
+          "description": "UID of the player who drew or supplied the movie",
+          "maxLength": 128
+        },
+        "movieId": {
+          "type": "string",
+          "description": "Identifier of the movie card or custom entry",
+          "maxLength": 64
+        },
+        "title": {
+          "type": "string",
+          "description": "Secret movie title",
+          "maxLength": 100
+        },
+        "category": {
+          "type": "string",
+          "description": "Movie pack category",
+          "maxLength": 40
+        },
+        "year": {
+          "type": "integer",
+          "description": "Release year (0 for custom entries)"
+        },
+        "clue": {
+          "type": "string",
+          "description": "Optional acting hint for the actor",
+          "maxLength": 140
+        },
+        "updatedAt": {
+          "type": "timestamp",
+          "description": "Server timestamp of last update"
+        }
+      },
+      "required": [
+        "roomId",
+        "actorUid",
+        "senderUid",
+        "movieId",
+        "title",
+        "category",
+        "year",
+        "clue",
+        "updatedAt"
+      ]
+    },
+    "GameMemory": {
+      "title": "GameMemory",
+      "description": "A recorded song sung in Antakshari or movie guessed in Dumb Charades for the family trip timeline",
+      "type": "object",
+      "properties": {
+        "roomId": {
+          "type": "string",
+          "description": "Parent room code",
+          "maxLength": 6,
+          "pattern": "^[A-HJ-NP-Z2-9]{6}$"
+        },
+        "createdByUid": {
+          "type": "string",
+          "description": "UID of the player who logged the turn",
+          "maxLength": 128
+        },
+        "createdByName": {
+          "type": "string",
+          "description": "Display name of the player",
+          "maxLength": 30
+        },
+        "gameType": {
+          "type": "string",
+          "enum": ["antakshari", "charades"]
+        },
+        "teamName": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "teamColor": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "title": {
+          "type": "string",
+          "description": "Song name/letter or movie title",
+          "maxLength": 100
+        },
+        "detail": {
+          "type": "string",
+          "description": "Short round note such as letter transition or guess outcome",
+          "maxLength": 140
+        },
+        "points": {
+          "type": "integer",
+          "description": "Points awarded on this turn (0 or 10)"
+        },
+        "roundNumber": {
+          "type": "integer"
+        },
+        "createdAt": {
+          "type": "timestamp"
+        }
+      },
+      "required": [
+        "roomId",
+        "createdByUid",
+        "createdByName",
+        "gameType",
+        "teamName",
+        "teamColor",
+        "title",
+        "detail",
+        "points",
+        "roundNumber",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/rooms/{roomId}": {
+      "schema": "GameRoom",
+      "description": "Live multi-car family game rooms"
+    },
+    "/rooms/{roomId}/secrets/{secretId}": {
+      "schema": "CharadesSecret",
+      "description": "Actor-only secret movie card for active Dumb Charades rounds"
+    },
+    "/rooms/{roomId}/memories/{memoryId}": {
+      "schema": "GameMemory",
+      "description": "Family trip song and movie memory timeline per room"
+    }
+  }
+}
