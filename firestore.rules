@@ -8,21 +8,22 @@ rules_version = '2';
 // Document ID: 6-char uppercase room code matching ^[A-HJ-NP-Z2-9]{6}$
 // PII Policy: ZERO PII (no email, phone, address, or private account data;
 //   only display first names and optional car/seat labels).
-// Fields:
+// Fields (21 exact keys):
 //   - code: string (required, immutable, == roomId, matches ^[A-HJ-NP-Z2-9]{6}$)
 //   - name: string (required, immutable, size 1..60)
 //   - ownerId: string (required, immutable, size 1..128, == creator auth.uid)
 //   - ownerName: string (required, immutable, size 1..30)
 //   - gameType: string (required, owner-mutable only, enum: 'antakshari' | 'charades')
-//   - status: string (required, immutable, enum: 'lobby' | 'playing' | 'finished'; create: 'lobby' | 'playing')
+//   - status: string (required, immutable, enum: 'lobby' | 'playing' | 'finished'; create: 'lobby' | 'playing'; updates blocked when 'finished')
 //   - teamMode: string (required, immutable, enum: 'single' | 'multi')
-//   - teams: list<Team> (required, size 1..6; unique ids; size == 1 if teamMode == 'single';
-//       id/name/color immutable on update; score changes strictly +10 on active team on valid play or owner reset to 0)
-//       Team: { id: string(1..32), name: string(1..32), color: string(1..20), score: int(0..100000) }
+//   - teams: list<Team> (required, size 1..6; canonical unique ids 'team-1'..'team-6';
+//       size == 1 if teamMode == 'single'; id/name/color immutable on update;
+//       score changes strictly +10 on active team on valid play or owner reset to 0)
+//       Team: { id: 'team-1'..'team-6', name: string(1..32), color: hex #RRGGBB, score: int(0..100000) }
 //   - memberUids: list<string> (required, size 1..24, unique UIDs; create: [auth.uid]; immutable for existing members)
-//   - members: list<RoomMember> (required, size 1..24, size == memberUids.size())
-//       RoomMember: { uid: string(1..128), name: string(1..60), carLabel: string(0..30),
-//         teamId: string(1..32, must exist in teams[*].id), joinedAt: int(>0, <= now+5m) }
+//   - members: map<uid, RoomMember> (required, size 1..24, size == memberUids.size(); O(1) UID-keyed map)
+//       RoomMember: { uid: string(1..128, == map key), name: string(1..60), carLabel: string(0..30),
+//         teamId: 'team-1'..'team-N' (valid for teams.size()), joinedAt: int(>0, <= now+5m) }
 //   - activeTeamIndex: int (required, 0..teams.size()-1; create: 0; advances (old+1)%size on valid turn or 0 on owner reset)
 //   - roundNumber: int (required, 1..100000; create: 1; increments +1 on valid turn or 1 on owner reset)
 //   - timerSeconds: int (required, owner-mutable only, 0..300)
@@ -49,7 +50,7 @@ rules_version = '2';
 //
 // Subcollection: /rooms/{roomId}/secrets/{secretId}
 // Document ID: strictly 'current'
-// Fields:
+// Fields (9 exact keys):
 //   - roomId: string (required, immutable, == roomId, matches ^[A-HJ-NP-Z2-9]{6}$)
 //   - actorUid: string (required, size 1..128, must be in parent room memberUids)
 //   - senderUid: string (required, size 1..128, == request.auth.uid on create/update)
@@ -62,7 +63,7 @@ rules_version = '2';
 //
 // Subcollection: /rooms/{roomId}/memories/{memoryId}
 // Document ID: auto-generated
-// Fields:
+// Fields (11 exact keys):
 //   - roomId: string (required, == roomId, matches ^[A-HJ-NP-Z2-9]{6}$)
 //   - createdByUid: string (required, size 1..128, == request.auth.uid)
 //   - createdByName: string (required, size 1..30)
@@ -82,20 +83,22 @@ rules_version = '2';
 // /rooms/{roomId}:
 //   - get: authenticated users (join-by-6-char-code lookup; room doc contains zero PII)
 //   - list: authenticated room members only (request.auth.uid in resource.data.memberUids)
-//   - create: authenticated user as room host (ownerId == auth.uid, memberUids == [auth.uid], server timestamps, valid initial state)
-//   - update:
+//   - create: authenticated user as room host (ownerId == auth.uid, memberUids == [auth.uid],
+//       members == { [auth.uid]: hostMember }, server timestamps, valid initial state)
+//   - update (blocked uniformly when status == 'finished'):
 //       (a) existing room member -> server updatedAt == request.time;
 //           strict server-clock timer state machine (elapsed deduction on pause, no expired pause/resume,
 //           no timer edits on Charades swap, no pure-update idle clears; non-owner Charades actors start idle timer once);
-//           strict Charades state machine cross-checked against /secrets/current (actor/sender/category/year/title/clue);
+//           strict Charades state machine cross-checked against /secrets/current (actor/sender/category/year/title/clue;
+//           acting -> waiting turn reset is host-only in multi mode, host/actor/sender in single mode);
 //           host-referee scoring/turn/timer enforcement in teamMode == 'multi' (cooperative in 'single');
-//           gameType, timerSeconds, and score resets restricted strictly to room owner;
+//           gameType, timerSeconds, and score resets (even when all scores are already 0) restricted strictly to room owner;
 //           cheers require own senderUid and sentAt == request.time;
-//           own member entry edits only; immutable metadata & team definitions locked
-//       (b) authenticated non-member (when status != 'finished') -> safe self-join only
+//           O(1) own members[auth.uid] edits only; immutable metadata & team definitions locked
+//       (b) authenticated non-member -> safe self-join only
 //           (affectedKeys: memberUids, members, updatedAt; prefix-preserving +1 append of own UID <= 24;
-//           existing members unchanged; valid teamId in room teams; updatedAt == request.time)
-//   - delete: room owner only (resource.data.ownerId == request.auth.uid)
+//           O(1) members map add of own UID only; valid teamId; updatedAt == request.time)
+//   - delete: room owner only (resource != null && resource.data.ownerId == request.auth.uid)
 //
 // /rooms/{roomId}/secrets/{secretId} (only secretId == 'current'):
 //   - get: authenticated room member who is actorUid or senderUid (with null-safe resource handling)
@@ -118,7 +121,7 @@ service cloud.firestore {
   match /databases/{database}/documents {
 
     // ===============================================================
-    // Core Helper Functions
+    // Core Helpers
     // ===============================================================
 
     function isAuthenticated() {
@@ -127,22 +130,6 @@ service cloud.firestore {
 
     function isOwner(userId) {
       return isAuthenticated() && request.auth.uid == userId;
-    }
-
-    function hasRequiredFields(fields) {
-      return request.resource.data.keys().hasAll(fields);
-    }
-
-    function hasOnlyAllowedFields(fields) {
-      return request.resource.data.keys().hasOnly(fields);
-    }
-
-    function hasAllAndOnly(mapData, fields) {
-      return mapData.keys().hasAll(fields) && mapData.keys().hasOnly(fields);
-    }
-
-    function areImmutableFieldsUnchanged(fields) {
-      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
     }
 
     function roomPath(roomId) {
@@ -163,10 +150,6 @@ service cloud.firestore {
         && request.auth.uid in getRoom(roomId).data.memberUids;
     }
 
-    // ===============================================================
-    // Team & Member Validators
-    // ===============================================================
-
     function isValidRoomCode(code) {
       return code is string && code.matches('^[A-HJ-NP-Z2-9]{6}$');
     }
@@ -179,134 +162,124 @@ service cloud.firestore {
       return year is int && (year == 0 || (year >= 1900 && year <= 2100));
     }
 
-    function isValidTeam(team) {
-      return team is map
-        && hasAllAndOnly(team, ['id', 'name', 'color', 'score'])
-        && team.id is string && team.id.size() >= 1 && team.id.size() <= 32
-        && team.name is string && team.name.size() >= 1 && team.name.size() <= 32
-        && team.color is string && team.color.size() >= 1 && team.color.size() <= 20
-        && team.score is int && team.score >= 0 && team.score <= 100000;
+    function isValidMovieId(movieId) {
+      return movieId is string && movieId.size() >= 1 && movieId.size() <= 64;
     }
 
-    function isValidTeams(teams) {
-      return teams is list
-        && teams.size() >= 1 && teams.size() <= 6
-        && isValidTeam(teams[0])
-        && (teams.size() < 2 || isValidTeam(teams[1]))
-        && (teams.size() < 3 || isValidTeam(teams[2]))
-        && (teams.size() < 4 || isValidTeam(teams[3]))
-        && (teams.size() < 5 || isValidTeam(teams[4]))
-        && (teams.size() < 6 || isValidTeam(teams[5]));
+    // ===============================================================
+    // Team & Member Validators (O(1) Map Members + Lean AST)
+    // ===============================================================
+
+    function isValidInitialTeam(t, expectedId) {
+      return t is map && t.size() == 4
+        && t.id == expectedId
+        && t.score is int && t.score == 0
+        && t.name is string && t.name.matches('^.{1,32}$')
+        && t.color is string && t.color.matches('^#[0-9A-Fa-f]{6}$');
     }
 
-    function hasUniqueTeamIds(teams) {
-      return (teams.size() < 2 || teams[0].id != teams[1].id)
-        && (teams.size() < 3 || (teams[0].id != teams[2].id && teams[1].id != teams[2].id))
-        && (teams.size() < 4 || (teams[0].id != teams[3].id && teams[1].id != teams[3].id && teams[2].id != teams[3].id))
-        && (teams.size() < 5 || (teams[0].id != teams[4].id && teams[1].id != teams[4].id && teams[2].id != teams[4].id && teams[3].id != teams[4].id))
-        && (teams.size() < 6 || (teams[0].id != teams[5].id && teams[1].id != teams[5].id && teams[2].id != teams[5].id && teams[3].id != teams[5].id && teams[4].id != teams[5].id));
+    function isValidInitialTeamsList(teams) {
+      let n = teams.size();
+      return n >= 1 && n <= 6
+        && isValidInitialTeam(teams[0], 'team-1')
+        && (n < 2 || isValidInitialTeam(teams[1], 'team-2'))
+        && (n < 3 || isValidInitialTeam(teams[2], 'team-3'))
+        && (n < 4 || isValidInitialTeam(teams[3], 'team-4'))
+        && (n < 5 || isValidInitialTeam(teams[4], 'team-5'))
+        && (n < 6 || isValidInitialTeam(teams[5], 'team-6'));
     }
 
-    function isTeamIdInTeams(teamId, teams) {
-      return teamId == teams[0].id
-        || (teams.size() >= 2 && teamId == teams[1].id)
-        || (teams.size() >= 3 && teamId == teams[2].id)
-        || (teams.size() >= 4 && teamId == teams[3].id)
-        || (teams.size() >= 5 && teamId == teams[4].id)
-        || (teams.size() >= 6 && teamId == teams[5].id);
+    function isValidInitialTeams(teams) {
+      return teams is list && isValidInitialTeamsList(teams);
     }
 
-    function isTeamNameAndColorInTeams(teamName, teamColor, teams) {
-      return (teamName == teams[0].name && teamColor == teams[0].color)
-        || (teams.size() >= 2 && teamName == teams[1].name && teamColor == teams[1].color)
-        || (teams.size() >= 3 && teamName == teams[2].name && teamColor == teams[2].color)
-        || (teams.size() >= 4 && teamName == teams[3].name && teamColor == teams[3].color)
-        || (teams.size() >= 5 && teamName == teams[4].name && teamColor == teams[4].color)
-        || (teams.size() >= 6 && teamName == teams[5].name && teamColor == teams[5].color);
+    function isTeamPlusTenAt(oldT, newT) {
+      return newT is map && newT.size() == 4
+        && newT.id == oldT.id
+        && newT.name == oldT.name
+        && newT.color == oldT.color
+        && newT.score is int
+        && newT.score == oldT.score + 10
+        && newT.score <= 100000;
     }
 
-    function allTeamScoresZero(teams) {
-      return teams[0].score == 0
-        && (teams.size() < 2 || teams[1].score == 0)
-        && (teams.size() < 3 || teams[2].score == 0)
-        && (teams.size() < 4 || teams[3].score == 0)
-        && (teams.size() < 5 || teams[4].score == 0)
-        && (teams.size() < 6 || teams[5].score == 0);
-    }
-
-    function isTeamMetaUnchangedAt(oldTeams, newTeams, idx) {
+    function isTeamSlotAfterPlusTen(oldTeams, newTeams, activeIdx, idx) {
       return newTeams.size() <= idx
-        || (
-          newTeams[idx].id == oldTeams[idx].id
-          && newTeams[idx].name == oldTeams[idx].name
-          && newTeams[idx].color == oldTeams[idx].color
-        );
-    }
-
-    function areTeamMetaUnchanged(oldTeams, newTeams) {
-      return newTeams.size() == oldTeams.size()
-        && isTeamMetaUnchangedAt(oldTeams, newTeams, 0)
-        && isTeamMetaUnchangedAt(oldTeams, newTeams, 1)
-        && isTeamMetaUnchangedAt(oldTeams, newTeams, 2)
-        && isTeamMetaUnchangedAt(oldTeams, newTeams, 3)
-        && isTeamMetaUnchangedAt(oldTeams, newTeams, 4)
-        && isTeamMetaUnchangedAt(oldTeams, newTeams, 5);
-    }
-
-    function isActiveTeamPlusTenAt(oldTeams, newTeams, activeIdx, idx) {
-      return newTeams.size() <= idx
-        || (idx == activeIdx && newTeams[idx].score == oldTeams[idx].score + 10)
-        || (idx != activeIdx && newTeams[idx].score == oldTeams[idx].score);
+        || (idx == activeIdx && isTeamPlusTenAt(oldTeams[idx], newTeams[idx]))
+        || (idx != activeIdx && newTeams[idx] == oldTeams[idx]);
     }
 
     function isExactActiveTeamPlusTen(oldTeams, newTeams, activeIdx) {
-      return areTeamMetaUnchanged(oldTeams, newTeams)
-        && isActiveTeamPlusTenAt(oldTeams, newTeams, activeIdx, 0)
-        && isActiveTeamPlusTenAt(oldTeams, newTeams, activeIdx, 1)
-        && isActiveTeamPlusTenAt(oldTeams, newTeams, activeIdx, 2)
-        && isActiveTeamPlusTenAt(oldTeams, newTeams, activeIdx, 3)
-        && isActiveTeamPlusTenAt(oldTeams, newTeams, activeIdx, 4)
-        && isActiveTeamPlusTenAt(oldTeams, newTeams, activeIdx, 5);
+      return newTeams is list
+        && newTeams.size() == oldTeams.size()
+        && isTeamSlotAfterPlusTen(oldTeams, newTeams, activeIdx, 0)
+        && isTeamSlotAfterPlusTen(oldTeams, newTeams, activeIdx, 1)
+        && isTeamSlotAfterPlusTen(oldTeams, newTeams, activeIdx, 2)
+        && isTeamSlotAfterPlusTen(oldTeams, newTeams, activeIdx, 3)
+        && isTeamSlotAfterPlusTen(oldTeams, newTeams, activeIdx, 4)
+        && isTeamSlotAfterPlusTen(oldTeams, newTeams, activeIdx, 5);
     }
 
-    function isValidMember(member, teams) {
-      return member is map
-        && hasAllAndOnly(member, ['uid', 'name', 'carLabel', 'teamId', 'joinedAt'])
-        && member.uid is string && member.uid.size() >= 1 && member.uid.size() <= 128
-        && member.name is string && member.name.size() >= 1 && member.name.size() <= 60
-        && member.carLabel is string && member.carLabel.size() <= 30
-        && member.teamId is string && member.teamId.size() >= 1 && member.teamId.size() <= 32
-        && isTeamIdInTeams(member.teamId, teams)
-        && member.joinedAt is int && member.joinedAt > 0 && member.joinedAt <= request.time.toMillis() + 300000;
-    }
-
-    // Allows an existing member to edit only their own RoomMember entry while keeping uid and joinedAt immutable.
-    function isValidMemberChangeAt(oldMembers, newMembers, teams, idx) {
-      return newMembers.size() <= idx
-        || newMembers[idx] == oldMembers[idx]
+    function isTeamResetZeroAt(oldTeams, newTeams, idx) {
+      return newTeams.size() <= idx
         || (
-          oldMembers[idx].uid == request.auth.uid
-          && newMembers[idx].uid == request.auth.uid
-          && newMembers[idx].joinedAt == oldMembers[idx].joinedAt
-          && isValidMember(newMembers[idx], teams)
+          newTeams[idx] is map && newTeams[idx].size() == 4
+          && newTeams[idx].id == oldTeams[idx].id
+          && newTeams[idx].name == oldTeams[idx].name
+          && newTeams[idx].color == oldTeams[idx].color
+          && newTeams[idx].score is int && newTeams[idx].score == 0
         );
     }
 
-    function isValidMemberChangesBlock(oldMembers, newMembers, teams, baseIdx) {
-      return isValidMemberChangeAt(oldMembers, newMembers, teams, baseIdx)
-        && isValidMemberChangeAt(oldMembers, newMembers, teams, baseIdx + 1)
-        && isValidMemberChangeAt(oldMembers, newMembers, teams, baseIdx + 2)
-        && isValidMemberChangeAt(oldMembers, newMembers, teams, baseIdx + 3)
-        && isValidMemberChangeAt(oldMembers, newMembers, teams, baseIdx + 4)
-        && isValidMemberChangeAt(oldMembers, newMembers, teams, baseIdx + 5);
+    function isExactAllTeamsResetZero(oldTeams, newTeams) {
+      return newTeams is list
+        && newTeams.size() == oldTeams.size()
+        && isTeamResetZeroAt(oldTeams, newTeams, 0)
+        && isTeamResetZeroAt(oldTeams, newTeams, 1)
+        && isTeamResetZeroAt(oldTeams, newTeams, 2)
+        && isTeamResetZeroAt(oldTeams, newTeams, 3)
+        && isTeamResetZeroAt(oldTeams, newTeams, 4)
+        && isTeamResetZeroAt(oldTeams, newTeams, 5);
     }
 
-    function isValidMemberSelfUpdate(oldMembers, newMembers, teams) {
+    function isValidTeamId(teamId, teamCount) {
+      return teamId is string
+        && teamId in ['team-1', 'team-2', 'team-3', 'team-4', 'team-5', 'team-6'][0:teamCount];
+    }
+
+    function isTeamNameAndColorInTeams(teamName, teamColor, teams) {
+      let n = teams.size();
+      return (teamName == teams[0].name && teamColor == teams[0].color)
+        || (n >= 2 && teamName == teams[1].name && teamColor == teams[1].color)
+        || (n >= 3 && teamName == teams[2].name && teamColor == teams[2].color)
+        || (n >= 4 && teamName == teams[3].name && teamColor == teams[3].color)
+        || (n >= 5 && teamName == teams[4].name && teamColor == teams[4].color)
+        || (n >= 6 && teamName == teams[5].name && teamColor == teams[5].color);
+    }
+
+    function isValidMember(m, expectedUid, teamCount) {
+      return m is map && m.size() == 5
+        && m.uid == expectedUid
+        && m.name is string && m.name.matches('^.{1,60}$')
+        && m.carLabel is string && m.carLabel.matches('^.{0,30}$')
+        && isValidTeamId(m.teamId, teamCount)
+        && m.joinedAt is int && m.joinedAt > 0 && m.joinedAt <= request.time.toMillis() + 300000;
+    }
+
+    function isValidOwnMemberDiff(oldMembers, newMembers, teamCount) {
+      let uid = request.auth.uid;
+      let md = newMembers.diff(oldMembers);
       return newMembers.size() == oldMembers.size()
-        && isValidMemberChangesBlock(oldMembers, newMembers, teams, 0)
-        && isValidMemberChangesBlock(oldMembers, newMembers, teams, 6)
-        && isValidMemberChangesBlock(oldMembers, newMembers, teams, 12)
-        && isValidMemberChangesBlock(oldMembers, newMembers, teams, 18);
+        && md.affectedKeys().hasOnly([uid])
+        && md.addedKeys().size() == 0
+        && md.removedKeys().size() == 0
+        && newMembers[uid] is map
+        && newMembers[uid].joinedAt == oldMembers[uid].joinedAt
+        && isValidMember(newMembers[uid], uid, teamCount);
+    }
+
+    function isValidOwnMemberUpdate(oldMembers, newMembers, teamCount) {
+      return newMembers is map && isValidOwnMemberDiff(oldMembers, newMembers, teamCount);
     }
 
     // ===============================================================
@@ -315,7 +288,7 @@ service cloud.firestore {
 
     function isValidAntakshari(ant) {
       return ant is map
-        && hasAllAndOnly(ant, ['currentLetter', 'themePrompt', 'streak', 'usedSongCount', 'lastAction'])
+        && ant.keys().hasOnly(['currentLetter', 'themePrompt', 'streak', 'usedSongCount', 'lastAction'])
         && ant.currentLetter is string && ant.currentLetter.matches('^[A-Z]$')
         && ant.themePrompt is string && ant.themePrompt.size() <= 80
         && ant.streak is int && ant.streak >= 0 && ant.streak <= 10000
@@ -325,7 +298,7 @@ service cloud.firestore {
 
     function isValidMovieHint(hint) {
       return hint is map
-        && hasAllAndOnly(hint, ['category', 'wordCount', 'letterPattern', 'year'])
+        && hint.keys().hasOnly(['category', 'wordCount', 'letterPattern', 'year'])
         && isValidMovieCategory(hint.category)
         && hint.wordCount is int && hint.wordCount >= 1 && hint.wordCount <= 50
         && hint.letterPattern is string && hint.letterPattern.size() >= 1 && hint.letterPattern.size() <= 250
@@ -334,24 +307,22 @@ service cloud.firestore {
 
     function isValidRevealedMovie(movie) {
       return movie is map
-        && hasAllAndOnly(movie, ['title', 'category', 'year', 'clue'])
+        && movie.keys().hasOnly(['title', 'category', 'year', 'clue'])
         && movie.title is string && movie.title.size() >= 1 && movie.title.size() <= 100
         && isValidMovieCategory(movie.category)
         && isValidMovieYear(movie.year)
         && movie.clue is string && movie.clue.size() <= 140;
     }
 
-    function isValidCharadesPacks(packs) {
-      return packs is list
-        && packs.size() >= 1 && packs.size() <= 3
-        && packs.toSet().size() == packs.size()
-        && packs[0] is string && packs[0] in ['bollywood', 'hollywood', 'kids']
-        && (packs.size() < 2 || (packs[1] is string && packs[1] in ['bollywood', 'hollywood', 'kids']))
-        && (packs.size() < 3 || (packs[2] is string && packs[2] in ['bollywood', 'hollywood', 'kids']));
+    function isValidCharadesPacksList(packs) {
+      let s = packs.toSet();
+      return packs.size() >= 1 && packs.size() <= 3
+        && s.size() == packs.size()
+        && s.hasOnly(['bollywood', 'hollywood', 'kids']);
     }
 
-    function isValidMovieId(movieId) {
-      return movieId is string && movieId.size() >= 1 && movieId.size() <= 64;
+    function isValidCharadesPacks(packs) {
+      return packs is list && isValidCharadesPacksList(packs);
     }
 
     function isCleanWaitingCharades(ch) {
@@ -364,136 +335,34 @@ service cloud.firestore {
         && ch.lastOutcome == null;
     }
 
-    function isValidCharadesPhaseShape(ch) {
-      return isCleanWaitingCharades(ch)
-        || (
-          ch.roundPhase == 'acting'
-          && ch.actorUid != null
-          && ch.actorName != null
-          && ch.senderUid != null
-          && ch.movieHint != null
-          && ch.revealedMovie == null
-          && ch.lastOutcome == null
-        )
-        || (
-          ch.roundPhase == 'revealed'
-          && ch.actorUid != null
-          && ch.actorName != null
-          && ch.senderUid != null
-          && ch.revealedMovie != null
-          && ch.lastOutcome in ['guessed', 'skipped', 'pending']
-        );
+    function isClearedTimer(d) {
+      return d.timerStartedAt == null
+        && d.timerPausedRemaining == null
+        && d.timerRunSeconds is int && d.timerRunSeconds == 0;
+    }
+
+    function isValidUsedMovieIdsList(oldUsed, newUsed) {
+      let oldN = oldUsed.size();
+      let newN = newUsed.size();
+      return newUsed == oldUsed
+        || (newN == 1 && isValidMovieId(newUsed[0]))
+        || (oldN >= 1 && oldN < 240 && newN == oldN + 1 && newUsed[0:oldN] == oldUsed && isValidMovieId(newUsed[oldN]))
+        || (oldN == 240 && newN == 240 && newUsed[0:239] == oldUsed[1:240] && isValidMovieId(newUsed[239]));
     }
 
     function isValidUsedMovieIdsTransition(oldUsed, newUsed) {
-      return newUsed == oldUsed
-        || (newUsed.size() == 1 && isValidMovieId(newUsed[0]))
-        || (
-          oldUsed.size() >= 1
-          && oldUsed.size() < 240
-          && newUsed.size() == oldUsed.size() + 1
-          && newUsed[0:oldUsed.size()] == oldUsed
-          && isValidMovieId(newUsed[oldUsed.size()])
-        )
-        || (
-          oldUsed.size() == 240
-          && newUsed.size() == 240
-          && newUsed[0:239] == oldUsed[1:240]
-          && isValidMovieId(newUsed[239])
-        );
-    }
-
-    function isValidCharades(ch, memberUids) {
-      return ch is map
-        && hasAllAndOnly(ch, [
-          'selectedPacks',
-          'roundPhase',
-          'actorUid',
-          'actorName',
-          'senderUid',
-          'movieHint',
-          'revealedMovie',
-          'usedMovieIds',
-          'lastOutcome'
-        ])
-        && isValidCharadesPacks(ch.selectedPacks)
-        && ch.roundPhase is string && ch.roundPhase in ['waiting', 'acting', 'revealed']
-        && (ch.actorUid == null || (ch.actorUid is string && ch.actorUid.size() >= 1 && ch.actorUid.size() <= 128 && ch.actorUid in memberUids))
-        && (ch.actorName == null || (ch.actorName is string && ch.actorName.size() >= 1 && ch.actorName.size() <= 60))
-        && (ch.senderUid == null || (ch.senderUid is string && ch.senderUid.size() >= 1 && ch.senderUid.size() <= 128 && ch.senderUid in memberUids))
-        && (ch.movieHint == null || isValidMovieHint(ch.movieHint))
-        && (ch.revealedMovie == null || isValidRevealedMovie(ch.revealedMovie))
-        && ch.usedMovieIds is list && ch.usedMovieIds.size() <= 240
-        && (ch.usedMovieIds.size() == 0 || isValidMovieId(ch.usedMovieIds[ch.usedMovieIds.size() - 1]))
-        && (ch.lastOutcome == null || (ch.lastOutcome is string && ch.lastOutcome in ['guessed', 'skipped', 'pending']))
-        && isValidCharadesPhaseShape(ch);
+      return newUsed is list && isValidUsedMovieIdsList(oldUsed, newUsed);
     }
 
     function isValidReaction(r, memberUids) {
       return r is map
-        && hasAllAndOnly(r, ['id', 'emoji', 'senderUid', 'senderName', 'carLabel', 'sentAt'])
+        && r.keys().hasOnly(['id', 'emoji', 'senderUid', 'senderName', 'carLabel', 'sentAt'])
         && r.id is string && r.id.size() >= 1 && r.id.size() <= 40
         && r.emoji is string && r.emoji.size() >= 1 && r.emoji.size() <= 8
-        && r.senderUid is string && r.senderUid.size() >= 1 && r.senderUid.size() <= 128 && r.senderUid in memberUids
+        && r.senderUid == request.auth.uid && r.senderUid in memberUids
         && r.senderName is string && r.senderName.size() >= 1 && r.senderName.size() <= 30
         && r.carLabel is string && r.carLabel.size() <= 30
-        && r.sentAt is timestamp;
-    }
-
-    function isValidTimerFields(data) {
-      return data.timerSeconds is int && data.timerSeconds >= 0 && data.timerSeconds <= 300
-        && data.timerRunSeconds is int && data.timerRunSeconds >= 0 && data.timerRunSeconds <= data.timerSeconds
-        && (data.timerStartedAt == null || data.timerStartedAt is timestamp)
-        && (data.timerPausedRemaining == null || (data.timerPausedRemaining is int && data.timerPausedRemaining >= 0 && data.timerPausedRemaining <= data.timerSeconds))
-        // Mutual exclusivity between running and paused timers
-        && (data.timerStartedAt == null || data.timerPausedRemaining == null)
-        // Running timer requires positive segment length; paused timer mirrors paused remaining; idle requires 0
-        && (data.timerStartedAt == null || data.timerRunSeconds >= 1)
-        && (data.timerPausedRemaining == null || data.timerRunSeconds == data.timerPausedRemaining)
-        && (data.timerStartedAt != null || data.timerPausedRemaining != null || data.timerRunSeconds == 0)
-        // Disabled timer or non-acting Charades phase must clear timer fields completely
-        && (
-          (data.timerSeconds > 0 && (data.gameType != 'charades' || data.charades.roundPhase == 'acting'))
-          || (data.timerStartedAt == null && data.timerPausedRemaining == null && data.timerRunSeconds == 0)
-        );
-    }
-
-    function isPureTimerUpdate(oldData, newData) {
-      return newData.antakshari == oldData.antakshari
-        && newData.charades == oldData.charades
-        && newData.timerSeconds == oldData.timerSeconds
-        && newData.gameType == oldData.gameType;
-    }
-
-    // Target state A: clearing timer to idle (null, null, 0). Disallowed on pure timer updates.
-    function isValidTimerClear(oldData, newData) {
-      return newData.timerStartedAt == null
-        && newData.timerPausedRemaining == null
-        && newData.timerRunSeconds == 0
-        && !isPureTimerUpdate(oldData, newData)
-        && (
-          isOwner(oldData.ownerId)
-          || (
-            oldData.gameType == 'charades'
-            && newData.gameType == 'charades'
-            && oldData.charades.roundPhase == 'acting'
-            && newData.charades.roundPhase in ['revealed', 'waiting']
-            && (request.auth.uid == oldData.charades.actorUid || request.auth.uid == oldData.charades.senderUid)
-          )
-          || (
-            oldData.gameType == 'charades'
-            && newData.gameType == 'charades'
-            && oldData.charades.roundPhase == 'waiting'
-            && newData.charades.roundPhase == 'acting'
-          )
-          || (
-            oldData.gameType == 'charades'
-            && newData.gameType == 'charades'
-            && oldData.charades.roundPhase == 'revealed'
-            && newData.charades.roundPhase == 'waiting'
-            && oldData.teamMode == 'single'
-          )
-        );
+        && r.sentAt == request.time;
     }
 
     function isValidPauseElapsed(oldData, newData) {
@@ -504,32 +373,35 @@ service cloud.firestore {
         && newData.timerPausedRemaining * 1000 <= totalMs - elapsedMs + 1000;
     }
 
-    // Target state B: pausing a running timer with server-clock elapsed-time deduction.
-    function isValidTimerPause(oldData, newData) {
-      return newData.timerStartedAt == null
-        && newData.timerPausedRemaining != null
-        && isPureTimerUpdate(oldData, newData)
-        && (oldData.teamMode == 'single' || isOwner(oldData.ownerId))
-        && oldData.timerStartedAt != null
-        && oldData.timerPausedRemaining == null
-        && newData.timerRunSeconds == newData.timerPausedRemaining
-        && isValidPauseElapsed(oldData, newData);
-    }
-
-    // Target state C: starting an idle timer, resuming from non-zero pause, or starting a fresh turn/settings timer.
-    function isValidTimerStartOrResume(oldData, newData) {
-      return newData.timerStartedAt == request.time
-        && newData.timerPausedRemaining == null
+    // Validates pure timer button actions (start from idle, pause with elapsed deduction, resume > 0s)
+    // plus host timerSeconds changes. Disallows clearing to idle on pure timer updates.
+    function isValidTimerAction(oldData, newData, changed) {
+      let canPauseResume = oldData.teamMode == 'single' || isOwner(oldData.ownerId);
+      let isPure = !changed.hasAny(['antakshari', 'charades', 'timerSeconds', 'gameType']);
+      return newData.timerSeconds is int && newData.timerSeconds >= 0 && newData.timerSeconds <= 300
+        && newData.timerRunSeconds is int
         && (
-          // Pure start from idle (single/owner, or Charades active actor/sender starting once)
+          // Host changing timerSeconds
           (
-            isPureTimerUpdate(oldData, newData)
+            changed.hasAny(['timerSeconds'])
+            && isOwner(oldData.ownerId)
+            && (
+              (newData.gameType == 'antakshari' && newData.timerSeconds > 0 && newData.timerStartedAt == request.time && newData.timerPausedRemaining == null && newData.timerRunSeconds == newData.timerSeconds)
+              || ((newData.gameType == 'charades' || newData.timerSeconds == 0) && isClearedTimer(newData))
+            )
+          )
+          // Pure start from idle (single/owner, or Charades active actor/sender starting once)
+          || (
+            isPure
+            && newData.timerSeconds > 0
+            && (newData.gameType != 'charades' || newData.charades.roundPhase == 'acting')
             && oldData.timerStartedAt == null
             && oldData.timerPausedRemaining == null
+            && newData.timerStartedAt == request.time
+            && newData.timerPausedRemaining == null
             && newData.timerRunSeconds == newData.timerSeconds
             && (
-              oldData.teamMode == 'single'
-              || isOwner(oldData.ownerId)
+              canPauseResume
               || (
                 oldData.gameType == 'charades'
                 && oldData.charades.roundPhase == 'acting'
@@ -537,51 +409,48 @@ service cloud.firestore {
               )
             )
           )
-          // Pure resume from non-zero pause (strictly single or owner; no expired 0s resume)
+          // Pure pause with server-clock elapsed-time deduction (single/owner only)
           || (
-            isPureTimerUpdate(oldData, newData)
-            && (oldData.teamMode == 'single' || isOwner(oldData.ownerId))
+            isPure
+            && canPauseResume
+            && newData.timerSeconds > 0
+            && (newData.gameType != 'charades' || newData.charades.roundPhase == 'acting')
+            && oldData.timerStartedAt != null
+            && oldData.timerPausedRemaining == null
+            && newData.timerStartedAt == null
+            && newData.timerPausedRemaining is int
+            && newData.timerPausedRemaining >= 0
+            && newData.timerPausedRemaining <= newData.timerSeconds
+            && newData.timerRunSeconds == newData.timerPausedRemaining
+            && isValidPauseElapsed(oldData, newData)
+          )
+          // Pure resume from non-zero pause (single/owner only; no 0s resume)
+          || (
+            isPure
+            && canPauseResume
+            && newData.timerSeconds > 0
+            && (newData.gameType != 'charades' || newData.charades.roundPhase == 'acting')
             && oldData.timerStartedAt == null
             && oldData.timerPausedRemaining != null
             && oldData.timerPausedRemaining > 0
+            && newData.timerStartedAt == request.time
+            && newData.timerPausedRemaining == null
             && newData.timerRunSeconds == oldData.timerPausedRemaining
-          )
-          // Non-pure fresh turn / letter spin / host timer change / host switch to Antakshari
-          || (
-            !isPureTimerUpdate(oldData, newData)
-            && newData.gameType == 'antakshari'
-            && newData.timerRunSeconds == newData.timerSeconds
-            && (
-              (isOwner(oldData.ownerId) && newData.timerSeconds != oldData.timerSeconds)
-              || (isOwner(oldData.ownerId) && oldData.gameType != newData.gameType)
-              || (
-                oldData.gameType == 'antakshari'
-                && (oldData.teamMode == 'single' || isOwner(oldData.ownerId))
-                && (
-                  newData.antakshari.currentLetter != oldData.antakshari.currentLetter
-                  || newData.roundNumber != oldData.roundNumber
-                )
-              )
-            )
           )
         );
     }
 
-    function isValidTimerTransition(oldData, newData) {
-      return areImmutableFieldsUnchanged(['timerStartedAt', 'timerPausedRemaining', 'timerRunSeconds'])
+    function isValidAntakshariTurnTimer(oldData, newData, changed) {
+      return !changed.hasAny(['timerRunSeconds', 'timerStartedAt', 'timerPausedRemaining'])
         || (
-          // Charades movie swap (acting -> acting) must never modify timer fields
-          !(
-            oldData.gameType == 'charades'
-            && newData.gameType == 'charades'
-            && oldData.charades.roundPhase == 'acting'
-            && newData.charades.roundPhase == 'acting'
-            && newData.charades != oldData.charades
-          )
+          newData.timerSeconds > 0
+          && newData.timerStartedAt == request.time
+          && newData.timerPausedRemaining == null
+          && newData.timerRunSeconds is int
+          && newData.timerRunSeconds == newData.timerSeconds
           && (
-            isValidTimerClear(oldData, newData)
-            || isValidTimerPause(oldData, newData)
-            || isValidTimerStartOrResume(oldData, newData)
+            newData.antakshari.currentLetter != oldData.antakshari.currentLetter
+            || newData.roundNumber != oldData.roundNumber
           )
         );
     }
@@ -607,374 +476,363 @@ service cloud.firestore {
     }
 
     // ===============================================================
-    // Room Document & State-Machine Validators
+    // Room Create & Single-Pass Dispatched Update Validators
     // ===============================================================
 
-    function isValidRoom(data) {
-      let roomFields = [
-        'code',
-        'name',
-        'ownerId',
-        'ownerName',
-        'gameType',
-        'status',
-        'teamMode',
-        'teams',
-        'memberUids',
-        'members',
-        'activeTeamIndex',
-        'roundNumber',
-        'timerSeconds',
-        'timerRunSeconds',
-        'timerStartedAt',
-        'timerPausedRemaining',
-        'antakshari',
-        'charades',
-        'lastReaction',
-        'createdAt',
-        'updatedAt'
-      ];
-      return hasRequiredFields(roomFields)
-        && hasOnlyAllowedFields(roomFields)
-        && isValidRoomCode(data.code)
-        && data.name is string && data.name.size() >= 1 && data.name.size() <= 60
-        && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
-        && data.ownerName is string && data.ownerName.size() >= 1 && data.ownerName.size() <= 30
-        && data.gameType is string && data.gameType in ['antakshari', 'charades']
-        && data.status is string && data.status in ['lobby', 'playing', 'finished']
-        && data.teamMode is string && data.teamMode in ['single', 'multi']
-        && isValidTeams(data.teams)
-        && (data.teamMode == 'multi' || data.teams.size() == 1)
-        && data.memberUids is list && data.memberUids.size() >= 1 && data.memberUids.size() <= 24
-        && data.memberUids.toSet().size() == data.memberUids.size()
-        && data.members is list && data.members.size() >= 1 && data.members.size() <= 24
-        && data.members.size() == data.memberUids.size()
-        && isValidMember(data.members[0], data.teams)
-        && data.activeTeamIndex is int && data.activeTeamIndex >= 0 && data.activeTeamIndex < data.teams.size()
-        && data.roundNumber is int && data.roundNumber >= 1 && data.roundNumber <= 100000
-        && isValidTimerFields(data)
-        && isValidAntakshari(data.antakshari)
-        && isValidCharades(data.charades, data.memberUids)
-        && (data.lastReaction == null || isValidReaction(data.lastReaction, data.memberUids))
-        && data.createdAt is timestamp
-        && data.updatedAt is timestamp;
-    }
-
-    function isValidRoomCreate(data, roomId) {
+    function isValidRoomCreate(roomId) {
+      let d = request.resource.data;
+      let uid = request.auth.uid;
+      let a = d.antakshari;
+      let c = d.charades;
+      let ts = d.timerSeconds;
       return isValidRoomCode(roomId)
-        && isValidRoom(data)
-        && hasUniqueTeamIds(data.teams)
-        && data.code == roomId
-        && isOwner(data.ownerId)
-        && data.status in ['lobby', 'playing']
-        && data.memberUids == [request.auth.uid]
-        && data.members.size() == 1
-        && data.members[0].uid == request.auth.uid
-        && data.activeTeamIndex == 0
-        && data.roundNumber == 1
-        && allTeamScoresZero(data.teams)
-        && data.timerPausedRemaining == null
-        && (data.timerStartedAt == null || (data.timerStartedAt == request.time && data.timerRunSeconds == data.timerSeconds))
-        && data.antakshari.streak == 0
-        && data.antakshari.usedSongCount == 0
-        && isCleanWaitingCharades(data.charades)
-        && data.charades.usedMovieIds.size() == 0
-        && data.lastReaction == null
-        && data.createdAt == request.time
-        && data.updatedAt == request.time;
+        && d.size() == 21
+        && d.code == roomId
+        && d.name is string && d.name.size() >= 1 && d.name.size() <= 60
+        && d.ownerId == uid
+        && d.ownerName is string && d.ownerName.size() >= 1 && d.ownerName.size() <= 30
+        && d.gameType in ['antakshari', 'charades']
+        && d.status in ['lobby', 'playing']
+        && d.teamMode in ['single', 'multi']
+        && isValidInitialTeams(d.teams)
+        && (d.teamMode == 'multi' || d.teams.size() == 1)
+        && d.memberUids == [uid]
+        && d.members is map && d.members.size() == 1
+        && isValidMember(d.members[uid], uid, d.teams.size())
+        && d.activeTeamIndex is int && d.activeTeamIndex == 0
+        && d.roundNumber is int && d.roundNumber == 1
+        && ts is int && ts >= 0 && ts <= 300
+        && d.timerRunSeconds is int
+        && d.timerPausedRemaining == null
+        && (
+          (d.timerStartedAt == null && d.timerRunSeconds == 0)
+          || (d.gameType == 'antakshari' && ts > 0 && d.timerStartedAt == request.time && d.timerRunSeconds == ts)
+        )
+        && a is map && a.size() == 5
+        && a.currentLetter is string && a.currentLetter.matches('^[A-Z]$')
+        && a.themePrompt is string && a.themePrompt.size() <= 80
+        && a.streak is int && a.streak == 0
+        && a.usedSongCount is int && a.usedSongCount == 0
+        && a.lastAction is string && a.lastAction.size() <= 160
+        && c is map && c.size() == 9
+        && isValidCharadesPacks(c.selectedPacks)
+        && isCleanWaitingCharades(c)
+        && c.usedMovieIds == []
+        && d.lastReaction == null
+        && d.createdAt == request.time
+        && d.updatedAt == request.time;
     }
 
-    function isValidCharadesTransition(roomId, oldData, newData) {
-      let oldCh = oldData.charades;
-      let newCh = newData.charades;
-      return newCh == oldCh
-        || (
-          newCh.selectedPacks == oldCh.selectedPacks
-          && (
-            // waiting -> acting (draw movie or send custom movie; secret must exist & match actor/sender/category/year)
-            (
-              oldData.gameType == 'charades'
-              && newData.gameType == 'charades'
-              && oldCh.roundPhase == 'waiting'
-              && newCh.roundPhase == 'acting'
-              && newCh.senderUid == request.auth.uid
-              && newCh.actorUid != null
-              && newCh.actorUid in oldData.memberUids
-              && newCh.movieHint != null
-              && newCh.revealedMovie == null
-              && newCh.lastOutcome == null
-              && exists(secretPath(roomId))
-              && matchesSecretForActing(roomId, newCh)
-              && isValidUsedMovieIdsTransition(oldCh.usedMovieIds, newCh.usedMovieIds)
-            )
-            // acting -> acting (actor swaps own deck-drawn movie; secret must exist & match caller/category/year)
-            || (
-              oldData.gameType == 'charades'
-              && newData.gameType == 'charades'
-              && oldCh.roundPhase == 'acting'
-              && newCh.roundPhase == 'acting'
-              && oldCh.actorUid == request.auth.uid
-              && oldCh.senderUid == request.auth.uid
-              && newCh.actorUid == request.auth.uid
-              && newCh.senderUid == request.auth.uid
-              && newCh.movieHint != null
-              && newCh.revealedMovie == null
-              && newCh.lastOutcome == null
-              && exists(secretPath(roomId))
-              && matchesSecretForActing(roomId, newCh)
-              && isValidUsedMovieIdsTransition(oldCh.usedMovieIds, newCh.usedMovieIds)
-            )
-            // acting -> revealed (actor or sender reveals; revealedMovie must match secret title/category/year/clue)
-            || (
-              oldData.gameType == 'charades'
-              && newData.gameType == 'charades'
-              && oldCh.roundPhase == 'acting'
-              && newCh.roundPhase == 'revealed'
-              && (request.auth.uid == oldCh.actorUid || request.auth.uid == oldCh.senderUid)
-              && newCh.actorUid == oldCh.actorUid
-              && newCh.actorName == oldCh.actorName
-              && newCh.senderUid == oldCh.senderUid
-              && newCh.movieHint == oldCh.movieHint
-              && exists(secretPath(roomId))
-              && newCh.revealedMovie != null
-              && matchesSecretForReveal(roomId, newCh.revealedMovie)
-              && newCh.usedMovieIds == oldCh.usedMovieIds
-              && (
-                newCh.lastOutcome == 'pending'
-                || (newCh.lastOutcome in ['guessed', 'skipped'] && (oldData.teamMode == 'single' || isOwner(oldData.ownerId)))
+    function isValidGameSwitchUpdate(oldData, newData, changed) {
+      let c = newData.charades;
+      return isOwner(oldData.ownerId)
+        && newData.gameType in ['antakshari', 'charades']
+        && newData.gameType != oldData.gameType
+        && !changed.hasAny(['teams', 'roundNumber', 'activeTeamIndex', 'timerSeconds'])
+        && c is map && c.keys().hasOnly([
+          'selectedPacks', 'roundPhase', 'actorUid', 'actorName', 'senderUid',
+          'movieHint', 'revealedMovie', 'usedMovieIds', 'lastOutcome'
+        ])
+        && c.selectedPacks == oldData.charades.selectedPacks
+        && c.usedMovieIds == oldData.charades.usedMovieIds
+        && isCleanWaitingCharades(c)
+        && (
+          (
+            newData.gameType == 'charades'
+            && !changed.hasAny(['antakshari'])
+            && isClearedTimer(newData)
+          )
+          || (
+            newData.gameType == 'antakshari'
+            && (
+              !changed.hasAny(['antakshari'])
+              || (
+                isValidAntakshari(newData.antakshari)
+                && newData.antakshari.streak == oldData.antakshari.streak
+                && newData.antakshari.usedSongCount == oldData.antakshari.usedSongCount
               )
             )
-            // revealed -> waiting (single mode or host advances to next round / confirms pending)
-            || (
-              oldData.gameType == 'charades'
-              && newData.gameType == 'charades'
-              && oldCh.roundPhase == 'revealed'
-              && (oldData.teamMode == 'single' || isOwner(oldData.ownerId))
-              && isCleanWaitingCharades(newCh)
-              && newCh.usedMovieIds == oldCh.usedMovieIds
-              && newData.roundNumber == oldData.roundNumber + 1
-              && newData.activeTeamIndex == (oldData.activeTeamIndex + 1) % oldData.teams.size()
-            )
-            // acting -> waiting (stuck turn reset by owner, actor, or sender)
-            || (
-              oldData.gameType == 'charades'
-              && newData.gameType == 'charades'
-              && oldCh.roundPhase == 'acting'
-              && (isOwner(oldData.ownerId) || request.auth.uid == oldCh.actorUid || request.auth.uid == oldCh.senderUid)
-              && isCleanWaitingCharades(newCh)
-              && newCh.usedMovieIds == oldCh.usedMovieIds
-            )
-            // host switches game in either direction (resets Charades stage cleanly to waiting)
-            || (
-              isOwner(oldData.ownerId)
-              && newData.gameType != oldData.gameType
-              && isCleanWaitingCharades(newCh)
-              && newCh.usedMovieIds == oldCh.usedMovieIds
+            && (
+              (newData.timerSeconds == 0 && isClearedTimer(newData))
+              || (newData.timerSeconds > 0 && newData.timerStartedAt == request.time && newData.timerPausedRemaining == null && newData.timerRunSeconds is int && newData.timerRunSeconds == newData.timerSeconds)
             )
           )
         );
     }
 
-    function isNoScoreOrTurnChange(oldData, newData) {
-      return newData.teams == oldData.teams
-        && newData.roundNumber == oldData.roundNumber
-        && newData.activeTeamIndex == oldData.activeTeamIndex
-        && newData.antakshari.usedSongCount == oldData.antakshari.usedSongCount
-        && newData.antakshari.streak == oldData.antakshari.streak
-        // 'guessed' reveal MUST go through isCharadesGuessedFinish (+10 pts)
-        && !(
-          oldData.charades.roundPhase == 'acting'
-          && newData.charades.roundPhase == 'revealed'
-          && newData.charades.lastOutcome == 'guessed'
-        );
-    }
-
-    function isAntakshariSongComplete(oldData, newData) {
-      return oldData.gameType == 'antakshari'
-        && newData.gameType == 'antakshari'
-        && (oldData.teamMode == 'single' || isOwner(oldData.ownerId))
-        && newData.antakshari.usedSongCount == oldData.antakshari.usedSongCount + 1
-        && newData.antakshari.streak == oldData.antakshari.streak + 1
-        && newData.roundNumber == oldData.roundNumber + 1
-        && newData.activeTeamIndex == (oldData.activeTeamIndex + 1) % oldData.teams.size()
-        && isExactActiveTeamPlusTen(oldData.teams, newData.teams, oldData.activeTeamIndex);
-    }
-
-    function isAntakshariPass(oldData, newData) {
-      return oldData.gameType == 'antakshari'
-        && newData.gameType == 'antakshari'
-        && (oldData.teamMode == 'single' || isOwner(oldData.ownerId))
-        && newData.teams == oldData.teams
-        && newData.antakshari.usedSongCount == oldData.antakshari.usedSongCount
-        && newData.antakshari.streak == 0
-        && newData.roundNumber == oldData.roundNumber + 1
-        && newData.activeTeamIndex == (oldData.activeTeamIndex + 1) % oldData.teams.size();
-    }
-
-    function isCharadesGuessedFinish(oldData, newData) {
-      return oldData.gameType == 'charades'
-        && newData.gameType == 'charades'
-        && (oldData.teamMode == 'single' || isOwner(oldData.ownerId))
-        && oldData.charades.roundPhase == 'acting'
-        && newData.charades.roundPhase == 'revealed'
-        && newData.charades.lastOutcome == 'guessed'
-        && (request.auth.uid == oldData.charades.actorUid || request.auth.uid == oldData.charades.senderUid)
-        && newData.roundNumber == oldData.roundNumber
-        && newData.activeTeamIndex == oldData.activeTeamIndex
-        && newData.antakshari == oldData.antakshari
-        && isExactActiveTeamPlusTen(oldData.teams, newData.teams, oldData.activeTeamIndex);
-    }
-
-    function isCharadesNextRound(oldData, newData) {
-      return oldData.gameType == 'charades'
-        && newData.gameType == 'charades'
-        && (oldData.teamMode == 'single' || isOwner(oldData.ownerId))
-        && oldData.charades.roundPhase == 'revealed'
-        && isCleanWaitingCharades(newData.charades)
-        && newData.teams == oldData.teams
-        && newData.antakshari == oldData.antakshari
-        && newData.roundNumber == oldData.roundNumber + 1
-        && newData.activeTeamIndex == (oldData.activeTeamIndex + 1) % oldData.teams.size();
-    }
-
-    function isCharadesHostConfirmAwardAndNext(oldData, newData) {
-      return oldData.gameType == 'charades'
-        && newData.gameType == 'charades'
-        && isOwner(oldData.ownerId)
-        && oldData.charades.roundPhase == 'revealed'
-        && oldData.charades.lastOutcome == 'pending'
-        && isCleanWaitingCharades(newData.charades)
-        && newData.antakshari == oldData.antakshari
-        && newData.roundNumber == oldData.roundNumber + 1
-        && newData.activeTeamIndex == (oldData.activeTeamIndex + 1) % oldData.teams.size()
-        && isExactActiveTeamPlusTen(oldData.teams, newData.teams, oldData.activeTeamIndex);
-    }
-
-    function isOwnerScoreReset(oldData, newData) {
+    function isValidOwnerScoreResetUpdate(oldData, newData, changed) {
       return isOwner(oldData.ownerId)
-        && areTeamMetaUnchanged(oldData.teams, newData.teams)
-        && allTeamScoresZero(newData.teams)
-        && newData.roundNumber == 1
-        && newData.activeTeamIndex == 0
-        && newData.antakshari.streak == 0
+        && !changed.hasAny(['charades', 'timerSeconds', 'timerRunSeconds', 'timerStartedAt', 'timerPausedRemaining'])
+        && isExactAllTeamsResetZero(oldData.teams, newData.teams)
+        && newData.roundNumber is int && newData.roundNumber == 1
+        && newData.activeTeamIndex is int && newData.activeTeamIndex == 0
+        && newData.antakshari is map && newData.antakshari.size() == 5
+        && newData.antakshari.streak is int && newData.antakshari.streak == 0
         && newData.antakshari.usedSongCount == oldData.antakshari.usedSongCount
         && newData.antakshari.currentLetter == oldData.antakshari.currentLetter
         && newData.antakshari.themePrompt == oldData.antakshari.themePrompt
-        && newData.antakshari.lastAction == oldData.antakshari.lastAction
-        && newData.charades == oldData.charades;
+        && newData.antakshari.lastAction == oldData.antakshari.lastAction;
     }
 
-    function isValidGameProgression(oldData, newData) {
-      return isNoScoreOrTurnChange(oldData, newData)
-        || isAntakshariSongComplete(oldData, newData)
-        || isAntakshariPass(oldData, newData)
-        || isCharadesGuessedFinish(oldData, newData)
-        || isCharadesNextRound(oldData, newData)
-        || isCharadesHostConfirmAwardAndNext(oldData, newData)
-        || isOwnerScoreReset(oldData, newData);
-    }
-
-    function isValidAntakshariScope(oldData, newData) {
-      return newData.antakshari == oldData.antakshari
-        || (newData.gameType == 'antakshari' && (oldData.teamMode == 'single' || isOwner(oldData.ownerId)))
-        || isOwnerScoreReset(oldData, newData);
-    }
-
-    function isValidRoomMemberUpdate(roomId) {
-      return request.auth.uid in resource.data.memberUids
-        && areImmutableFieldsUnchanged(['memberUids'])
-        && (areImmutableFieldsUnchanged(['gameType', 'timerSeconds']) || isOwner(resource.data.ownerId))
+    function isValidAntakshariUpdate(oldData, newData, changed) {
+      return !changed.hasAny(['charades'])
         && (
-          areImmutableFieldsUnchanged(['members'])
-          || isValidMemberSelfUpdate(resource.data.members, request.resource.data.members, request.resource.data.teams)
-        )
-        && (
-          areImmutableFieldsUnchanged(['lastReaction'])
-          || (
-            request.resource.data.lastReaction != null
-            && request.resource.data.lastReaction.senderUid == request.auth.uid
-            && request.resource.data.lastReaction.sentAt == request.time
+          // Pure timer/member/cheer/timerSeconds update without Antakshari gameplay changes
+          (
+            !changed.hasAny(['teams', 'roundNumber', 'activeTeamIndex', 'antakshari'])
+            && (!changed.hasAny(['timerSeconds', 'timerRunSeconds', 'timerStartedAt', 'timerPausedRemaining']) || isValidTimerAction(oldData, newData, changed))
           )
-        )
-        && isValidTimerTransition(resource.data, request.resource.data)
-        && isValidCharadesTransition(roomId, resource.data, request.resource.data)
-        && isValidGameProgression(resource.data, request.resource.data)
-        && isValidAntakshariScope(resource.data, request.resource.data);
+          // Antakshari gameplay update (host-referee in multi mode, cooperative in single mode)
+          || (
+            (oldData.teamMode == 'single' || isOwner(oldData.ownerId))
+            && !changed.hasAny(['timerSeconds'])
+            && isValidAntakshari(newData.antakshari)
+            && isValidAntakshariTurnTimer(oldData, newData, changed)
+            && (
+              // Song completed (+10 active team)
+              (
+                newData.antakshari.usedSongCount == oldData.antakshari.usedSongCount + 1
+                && newData.antakshari.streak == oldData.antakshari.streak + 1
+                && newData.roundNumber is int
+                && newData.roundNumber == oldData.roundNumber + 1
+                && newData.roundNumber <= 100000
+                && newData.activeTeamIndex is int
+                && newData.activeTeamIndex == (oldData.activeTeamIndex + 1) % oldData.teams.size()
+                && isExactActiveTeamPlusTen(oldData.teams, newData.teams, oldData.activeTeamIndex)
+              )
+              // Pass turn (streak reset to 0, scores unchanged)
+              || (
+                !changed.hasAny(['teams'])
+                && newData.antakshari.usedSongCount == oldData.antakshari.usedSongCount
+                && newData.antakshari.streak == 0
+                && newData.roundNumber is int
+                && newData.roundNumber == oldData.roundNumber + 1
+                && newData.roundNumber <= 100000
+                && newData.activeTeamIndex is int
+                && newData.activeTeamIndex == (oldData.activeTeamIndex + 1) % oldData.teams.size()
+              )
+              // Spin new letter or cycle theme (scores, round, turn, streak, usedSongCount unchanged)
+              || (
+                !changed.hasAny(['teams', 'roundNumber', 'activeTeamIndex'])
+                && newData.antakshari.usedSongCount == oldData.antakshari.usedSongCount
+                && newData.antakshari.streak == oldData.antakshari.streak
+              )
+            )
+          )
+        );
     }
 
-    function isValidRoomSelfJoin() {
-      return resource.data.status != 'finished'
-        && !(request.auth.uid in resource.data.memberUids)
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['memberUids', 'members', 'updatedAt'])
-        && resource.data.memberUids.size() < 24
-        && request.resource.data.memberUids.size() == resource.data.memberUids.size() + 1
-        && request.resource.data.memberUids[0:resource.data.memberUids.size()] == resource.data.memberUids
-        && request.resource.data.memberUids[resource.data.memberUids.size()] == request.auth.uid
-        && request.resource.data.memberUids.size() == request.resource.data.memberUids.toSet().size()
-        && request.resource.data.memberUids.toSet() == resource.data.memberUids.toSet().union([request.auth.uid].toSet())
-        && request.resource.data.members.size() == resource.data.members.size() + 1
-        && request.resource.data.members[0:resource.data.members.size()] == resource.data.members
-        && request.resource.data.members[resource.data.members.size()].uid == request.auth.uid
-        && isValidMember(request.resource.data.members[resource.data.members.size()], request.resource.data.teams);
+    function isValidCharadesPhaseUpdate(roomId, oldData, newData, changed) {
+      let oldCh = oldData.charades;
+      let newCh = newData.charades;
+      let canRef = oldData.teamMode == 'single' || isOwner(oldData.ownerId);
+      return !changed.hasAny(['timerSeconds'])
+        && newCh is map
+        && newCh.keys().hasOnly([
+          'selectedPacks', 'roundPhase', 'actorUid', 'actorName', 'senderUid',
+          'movieHint', 'revealedMovie', 'usedMovieIds', 'lastOutcome'
+        ])
+        && newCh.selectedPacks == oldCh.selectedPacks
+        && (
+          // waiting -> acting (draw movie or custom movie; secret must match actor/sender/category/year)
+          (
+            oldCh.roundPhase == 'waiting'
+            && newCh.roundPhase == 'acting'
+            && !changed.hasAny(['teams', 'roundNumber', 'activeTeamIndex'])
+            && isClearedTimer(newData)
+            && newCh.senderUid == request.auth.uid
+            && newCh.actorUid is string && newCh.actorUid in oldData.memberUids
+            && newCh.actorName is string && newCh.actorName.size() >= 1 && newCh.actorName.size() <= 60
+            && isValidMovieHint(newCh.movieHint)
+            && newCh.revealedMovie == null
+            && newCh.lastOutcome == null
+            && exists(secretPath(roomId))
+            && matchesSecretForActing(roomId, newCh)
+            && isValidUsedMovieIdsTransition(oldCh.usedMovieIds, newCh.usedMovieIds)
+          )
+          // acting -> acting (actor self-swap; timer MUST remain unchanged)
+          || (
+            oldCh.roundPhase == 'acting'
+            && newCh.roundPhase == 'acting'
+            && !changed.hasAny(['teams', 'roundNumber', 'activeTeamIndex', 'timerRunSeconds', 'timerStartedAt', 'timerPausedRemaining'])
+            && oldCh.actorUid == request.auth.uid
+            && oldCh.senderUid == request.auth.uid
+            && newCh.actorUid == request.auth.uid
+            && newCh.senderUid == request.auth.uid
+            && newCh.actorName is string && newCh.actorName.size() >= 1 && newCh.actorName.size() <= 60
+            && isValidMovieHint(newCh.movieHint)
+            && newCh.revealedMovie == null
+            && newCh.lastOutcome == null
+            && exists(secretPath(roomId))
+            && matchesSecretForActing(roomId, newCh)
+            && isValidUsedMovieIdsTransition(oldCh.usedMovieIds, newCh.usedMovieIds)
+          )
+          // acting -> revealed (actor or sender reveals; revealedMovie must match secret title/category/year/clue)
+          || (
+            oldCh.roundPhase == 'acting'
+            && newCh.roundPhase == 'revealed'
+            && !changed.hasAny(['roundNumber', 'activeTeamIndex'])
+            && isClearedTimer(newData)
+            && (request.auth.uid == oldCh.actorUid || request.auth.uid == oldCh.senderUid)
+            && newCh.actorUid == oldCh.actorUid
+            && newCh.actorName == oldCh.actorName
+            && newCh.senderUid == oldCh.senderUid
+            && newCh.movieHint == oldCh.movieHint
+            && newCh.usedMovieIds == oldCh.usedMovieIds
+            && isValidRevealedMovie(newCh.revealedMovie)
+            && exists(secretPath(roomId))
+            && matchesSecretForReveal(roomId, newCh.revealedMovie)
+            && (
+              (newCh.lastOutcome == 'guessed' && canRef && isExactActiveTeamPlusTen(oldData.teams, newData.teams, oldData.activeTeamIndex))
+              || (newCh.lastOutcome == 'skipped' && canRef && !changed.hasAny(['teams']))
+              || (newCh.lastOutcome == 'pending' && !changed.hasAny(['teams']))
+            )
+          )
+          // acting -> waiting (stuck turn reset: host-only in multi mode; host/actor/sender in single mode)
+          || (
+            oldCh.roundPhase == 'acting'
+            && isCleanWaitingCharades(newCh)
+            && !changed.hasAny(['teams', 'roundNumber', 'activeTeamIndex'])
+            && isClearedTimer(newData)
+            && (
+              isOwner(oldData.ownerId)
+              || (oldData.teamMode == 'single' && (request.auth.uid == oldCh.actorUid || request.auth.uid == oldCh.senderUid))
+            )
+            && newCh.usedMovieIds == oldCh.usedMovieIds
+          )
+          // revealed -> waiting (single/owner next round, or owner confirms pending +10)
+          || (
+            oldCh.roundPhase == 'revealed'
+            && canRef
+            && isCleanWaitingCharades(newCh)
+            && isClearedTimer(newData)
+            && newCh.usedMovieIds == oldCh.usedMovieIds
+            && newData.roundNumber is int
+            && newData.roundNumber == oldData.roundNumber + 1
+            && newData.roundNumber <= 100000
+            && newData.activeTeamIndex is int
+            && newData.activeTeamIndex == (oldData.activeTeamIndex + 1) % oldData.teams.size()
+            && (
+              !changed.hasAny(['teams'])
+              || (isOwner(oldData.ownerId) && oldCh.lastOutcome == 'pending' && isExactActiveTeamPlusTen(oldData.teams, newData.teams, oldData.activeTeamIndex))
+            )
+          )
+        );
+    }
+
+    function isValidCharadesUpdate(roomId, oldData, newData, changed) {
+      return !changed.hasAny(['antakshari'])
+        && (
+          (
+            !changed.hasAny(['charades', 'teams', 'roundNumber', 'activeTeamIndex'])
+            && (!changed.hasAny(['timerSeconds', 'timerRunSeconds', 'timerStartedAt', 'timerPausedRemaining']) || isValidTimerAction(oldData, newData, changed))
+          )
+          || (
+            changed.hasAny(['charades'])
+            && isValidCharadesPhaseUpdate(roomId, oldData, newData, changed)
+          )
+        );
+    }
+
+    function isValidRoomMemberUpdate(roomId, oldData, newData, changed) {
+      return !changed.hasAny(['memberUids'])
+        && (!changed.hasAny(['members']) || isValidOwnMemberUpdate(oldData.members, newData.members, newData.teams.size()))
+        && (!changed.hasAny(['lastReaction']) || (newData.lastReaction != null && isValidReaction(newData.lastReaction, newData.memberUids)))
+        && (
+          (changed.hasAny(['gameType']) && isValidGameSwitchUpdate(oldData, newData, changed))
+          || (
+            !changed.hasAny(['gameType'])
+            && (
+              (
+                isOwner(oldData.ownerId)
+                && changed.hasAny(['teams', 'roundNumber', 'activeTeamIndex', 'antakshari'])
+                && newData.roundNumber is int && newData.roundNumber == 1
+                && newData.activeTeamIndex is int && newData.activeTeamIndex == 0
+                && !changed.hasAny(['timerSeconds', 'timerRunSeconds', 'timerStartedAt', 'timerPausedRemaining', 'charades'])
+                && isValidOwnerScoreResetUpdate(oldData, newData, changed)
+              )
+              || (oldData.gameType == 'antakshari' && isValidAntakshariUpdate(oldData, newData, changed))
+              || (oldData.gameType == 'charades' && isValidCharadesUpdate(roomId, oldData, newData, changed))
+            )
+          )
+        );
+    }
+
+    function isValidSelfJoinMembers(oldMembers, newMembers, oldCount, uid, teamCount) {
+      let md = newMembers.diff(oldMembers);
+      return newMembers.size() == oldCount + 1
+        && md.addedKeys().hasOnly([uid])
+        && md.addedKeys().size() == 1
+        && md.removedKeys().size() == 0
+        && md.changedKeys().size() == 0
+        && isValidMember(newMembers[uid], uid, teamCount);
+    }
+
+    function isValidRoomSelfJoin(oldData, newData, changed) {
+      let uid = request.auth.uid;
+      let oldCount = oldData.memberUids.size();
+      return changed.hasOnly(['memberUids', 'members', 'updatedAt'])
+        && oldCount < 24
+        && newData.memberUids is list
+        && newData.memberUids.size() == oldCount + 1
+        && newData.memberUids[0:oldCount] == oldData.memberUids
+        && newData.memberUids[oldCount] == uid
+        && newData.members is map
+        && isValidSelfJoinMembers(oldData.members, newData.members, oldCount, uid, newData.teams.size());
+    }
+
+    function isValidRoomUpdate(roomId, oldData, newData) {
+      let dDiff = newData.diff(oldData);
+      let changed = dDiff.affectedKeys();
+      let isMember = request.auth.uid in oldData.memberUids;
+      return oldData.status != 'finished'
+        && dDiff.addedKeys().size() == 0
+        && dDiff.removedKeys().size() == 0
+        && !changed.hasAny(['code', 'name', 'ownerId', 'ownerName', 'status', 'createdAt', 'teamMode'])
+        && newData.updatedAt == request.time
+        && (
+          (isMember && isValidRoomMemberUpdate(roomId, oldData, newData, changed))
+          || (!isMember && isValidRoomSelfJoin(oldData, newData, changed))
+        );
     }
 
     // ===============================================================
     // Subcollection Domain Validators
     // ===============================================================
 
-    function isValidSecret(data, roomId) {
-      let secretFields = [
-        'roomId',
-        'actorUid',
-        'senderUid',
-        'movieId',
-        'title',
-        'category',
-        'year',
-        'clue',
-        'updatedAt'
-      ];
-      return hasRequiredFields(secretFields)
-        && hasOnlyAllowedFields(secretFields)
-        && isValidRoomCode(data.roomId)
-        && data.roomId == roomId
-        && data.actorUid is string && data.actorUid.size() >= 1 && data.actorUid.size() <= 128
-        && data.senderUid is string && data.senderUid.size() >= 1 && data.senderUid.size() <= 128
-        && isValidMovieId(data.movieId)
-        && data.title is string && data.title.size() >= 1 && data.title.size() <= 100
-        && isValidMovieCategory(data.category)
-        && isValidMovieYear(data.year)
-        && data.clue is string && data.clue.size() <= 140
-        && data.updatedAt is timestamp && data.updatedAt == request.time;
+    function isValidSecret(d, roomId) {
+      return d.keys().hasOnly([
+          'roomId', 'actorUid', 'senderUid', 'movieId',
+          'title', 'category', 'year', 'clue', 'updatedAt'
+        ])
+        && isValidRoomCode(d.roomId)
+        && d.roomId == roomId
+        && d.actorUid is string && d.actorUid.size() >= 1 && d.actorUid.size() <= 128
+        && d.senderUid is string && d.senderUid.size() >= 1 && d.senderUid.size() <= 128
+        && isValidMovieId(d.movieId)
+        && d.title is string && d.title.size() >= 1 && d.title.size() <= 100
+        && isValidMovieCategory(d.category)
+        && isValidMovieYear(d.year)
+        && d.clue is string && d.clue.size() <= 140
+        && d.updatedAt is timestamp && d.updatedAt == request.time;
     }
 
-    function isValidMemory(data) {
-      let memoryFields = [
-        'roomId',
-        'createdByUid',
-        'createdByName',
-        'gameType',
-        'teamName',
-        'teamColor',
-        'title',
-        'detail',
-        'points',
-        'roundNumber',
-        'createdAt'
-      ];
-      return hasRequiredFields(memoryFields)
-        && hasOnlyAllowedFields(memoryFields)
-        && isValidRoomCode(data.roomId)
-        && data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128
-        && data.createdByName is string && data.createdByName.size() >= 1 && data.createdByName.size() <= 30
-        && data.gameType is string && data.gameType in ['antakshari', 'charades']
-        && data.teamName is string && data.teamName.size() >= 1 && data.teamName.size() <= 32
-        && data.teamColor is string && data.teamColor.size() >= 1 && data.teamColor.size() <= 20
-        && data.title is string && data.title.size() >= 1 && data.title.size() <= 100
-        && data.detail is string && data.detail.size() <= 140
-        && data.points is int && data.points in [0, 10]
-        && data.roundNumber is int && data.roundNumber >= 1 && data.roundNumber <= 100000
-        && data.createdAt is timestamp && data.createdAt == request.time;
+    function isValidMemory(d) {
+      return d.keys().hasOnly([
+          'roomId', 'createdByUid', 'createdByName', 'gameType', 'teamName',
+          'teamColor', 'title', 'detail', 'points', 'roundNumber', 'createdAt'
+        ])
+        && isValidRoomCode(d.roomId)
+        && d.createdByUid is string && d.createdByUid.size() >= 1 && d.createdByUid.size() <= 128
+        && d.createdByName is string && d.createdByName.size() >= 1 && d.createdByName.size() <= 30
+        && d.gameType in ['antakshari', 'charades']
+        && d.teamName is string && d.teamName.size() >= 1 && d.teamName.size() <= 32
+        && d.teamColor is string && d.teamColor.size() >= 1 && d.teamColor.size() <= 20
+        && d.title is string && d.title.size() >= 1 && d.title.size() <= 100
+        && d.detail is string && d.detail.size() <= 140
+        && d.points is int && d.points in [0, 10]
+        && d.roundNumber is int && d.roundNumber >= 1 && d.roundNumber <= 100000
+        && d.createdAt is timestamp && d.createdAt == request.time;
     }
 
     // ===============================================================
@@ -988,15 +846,11 @@ service cloud.firestore {
       // List aligns with client query: where('memberUids', 'array-contains', uid).
       allow list: if isAuthenticated() && request.auth.uid in resource.data.memberUids;
 
-      allow create: if isAuthenticated() && isValidRoomCreate(request.resource.data, roomId);
+      allow create: if isAuthenticated() && isValidRoomCreate(roomId);
 
-      allow update: if isAuthenticated()
-        && isValidRoom(request.resource.data)
-        && areImmutableFieldsUnchanged(['code', 'name', 'ownerId', 'ownerName', 'status', 'createdAt', 'teamMode'])
-        && request.resource.data.updatedAt == request.time
-        && (isValidRoomMemberUpdate(roomId) || isValidRoomSelfJoin());
+      allow update: if isAuthenticated() && isValidRoomUpdate(roomId, resource.data, request.resource.data);
 
-      allow delete: if isOwner(resource.data.ownerId);
+      allow delete: if resource != null && isOwner(resource.data.ownerId);
 
       // Private Dumb Charades secret card: strictly actor-only (+ custom-movie sender).
       match /secrets/{secretId} {
@@ -1037,7 +891,7 @@ service cloud.firestore {
           && secretId == 'current'
           && isRoomMember(roomId)
           && isValidSecret(request.resource.data, roomId)
-          && areImmutableFieldsUnchanged(['roomId'])
+          && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['roomId'])
           && request.resource.data.senderUid == request.auth.uid
           && request.resource.data.actorUid in getRoom(roomId).data.memberUids
           && getRoom(roomId).data.gameType == 'charades'

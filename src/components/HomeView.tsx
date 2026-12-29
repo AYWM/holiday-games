@@ -209,7 +209,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                   <div className="recent-room-meta">
                     {room.gameType === 'antakshari' ? 'Antakshari' : 'Dumb Charades'} ·{' '}
                     <Users size={12} style={{ verticalAlign: '-1px', marginRight: 3 }} />
-                    {room.members.length} {room.members.length === 1 ? 'player' : 'players'}
+                    {room.memberUids.length} {room.memberUids.length === 1 ? 'player' : 'players'}
                   </div>
                 </div>
                 <span className="recent-room-code">{formatRoomCode(room.code)}</span>

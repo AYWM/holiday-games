@@ -50,8 +50,8 @@
           "description": "List of Firebase Auth UIDs belonging to this room"
         },
         "members": {
-          "type": "array",
-          "description": "Participant display names, optional car labels, and team assignments"
+          "type": "object",
+          "description": "Map keyed by Firebase Auth UID containing participant display names, optional car labels, and team assignments"
         },
         "activeTeamIndex": {
           "type": "integer",

@@ -74,6 +74,10 @@ export function getDisplayFirstName(user: User): string {
   return first.slice(0, 30);
 }
 
+export function getMembersList(room: GameRoom): RoomMember[] {
+  return Object.values(room.members || {}).sort((a, b) => a.joinedAt - b.joinedAt);
+}
+
 export interface CreateRoomInput {
   user: User;
   roomName: string;
@@ -151,7 +155,7 @@ export async function createGameRoom(input: CreateRoomInput): Promise<GameRoom> 
     teamMode: input.teamMode,
     teams,
     memberUids: [input.user.uid],
-    members: [hostMember],
+    members: { [input.user.uid]: hostMember },
     activeTeamIndex: 0,
     roundNumber: 1,
     timerSeconds: input.timerSeconds,
@@ -222,10 +226,11 @@ export async function joinGameRoom(
   }
   const displayName = getDisplayFirstName(user);
   const cleanCar = sanitizeName(carLabel, 'Remote Car', 30);
+  const currentMemberCount = Object.keys(room.members || {}).length;
   const validTeamId =
     preferredTeamId && room.teams.some((t) => t.id === preferredTeamId)
       ? preferredTeamId
-      : room.teams[room.members.length % room.teams.length]?.id || room.teams[0].id;
+      : room.teams[currentMemberCount % room.teams.length]?.id || room.teams[0].id;
 
   const alreadyMember = room.memberUids.includes(user.uid);
   const nowMs = Date.now();
@@ -242,7 +247,10 @@ export async function joinGameRoom(
       joinedAt: nowMs,
     };
     const nextMemberUids = [...room.memberUids, user.uid];
-    const nextMembers = [...room.members, newMember];
+    const nextMembers: Record<string, RoomMember> = {
+      ...(room.members || {}),
+      [user.uid]: newMember,
+    };
     try {
       await updateDoc(ref, {
         memberUids: nextMemberUids,
@@ -259,16 +267,18 @@ export async function joinGameRoom(
       handleFirestoreError(err, OperationType.UPDATE, `rooms/${code}`);
     }
   } else {
-    const nextMembers = room.members.map((m) =>
-      m.uid === user.uid
-        ? {
-            ...m,
-            name: displayName,
-            carLabel: cleanCar || m.carLabel,
-            teamId: preferredTeamId ? validTeamId : m.teamId,
-          }
-        : m,
-    );
+    const existing = room.members?.[user.uid];
+    const updatedSelf: RoomMember = {
+      uid: user.uid,
+      name: displayName,
+      carLabel: cleanCar || existing?.carLabel || 'Remote Car',
+      teamId: preferredTeamId ? validTeamId : existing?.teamId || validTeamId,
+      joinedAt: existing?.joinedAt || nowMs,
+    };
+    const nextMembers: Record<string, RoomMember> = {
+      ...(room.members || {}),
+      [user.uid]: updatedSelf,
+    };
     try {
       await updateDoc(ref, {
         members: nextMembers,

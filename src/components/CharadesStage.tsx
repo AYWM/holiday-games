@@ -19,6 +19,7 @@ import { buildMovieHint, drawRandomMovie, PACK_LABELS } from '../data/charadesDa
 import {
   addGameMemory,
   getDisplayFirstName,
+  getMembersList,
   subscribeToCharadesSecret,
   toMillis,
   updateGameRoom,
@@ -49,6 +50,7 @@ export const CharadesStage: React.FC<CharadesStageProps> = ({ room, user, onErro
   const [remaining, setRemaining] = useState<number | null>(null);
   const lastTickRef = useRef<number | null>(null);
 
+  const membersList = getMembersList(room);
   const activeTeam = room.teams[room.activeTeamIndex] || room.teams[0];
   const { charades } = room;
   const isOwner = room.ownerId === user.uid;
@@ -76,10 +78,10 @@ export const CharadesStage: React.FC<CharadesStageProps> = ({ room, user, onErro
   }, [room.code, canReadSecret, onError]);
 
   useEffect(() => {
-    if (!room.members.some((m) => m.uid === customActorUid)) {
-      setCustomActorUid(room.members[0]?.uid || user.uid);
+    if (!room.members?.[customActorUid]) {
+      setCustomActorUid(membersList[0]?.uid || user.uid);
     }
-  }, [room.members, customActorUid, user.uid]);
+  }, [room.members, membersList, customActorUid, user.uid]);
 
   // Synchronized countdown timer
   useEffect(() => {
@@ -181,8 +183,7 @@ export const CharadesStage: React.FC<CharadesStageProps> = ({ room, user, onErro
     if (!title || saving) return;
     setSaving(true);
     try {
-      const targetMember =
-        room.members.find((m) => m.uid === customActorUid) || room.members[0];
+      const targetMember = room.members?.[customActorUid] || membersList[0];
       const actorUid = targetMember ? targetMember.uid : user.uid;
       const actorName = targetMember ? targetMember.name : getDisplayFirstName(user);
       const clue = customClue.trim().slice(0, 140) || 'Custom pick from the family!';
@@ -511,7 +512,7 @@ export const CharadesStage: React.FC<CharadesStageProps> = ({ room, user, onErro
                 Challenge the actor with your own movie pick — only you and the actor will see it.
               </p>
 
-              {room.members.length > 1 && (
+              {membersList.length > 1 && (
                 <div className="field-group">
                   <label className="field-label" htmlFor="custom-actor-select">
                     Who will act this movie?
@@ -522,7 +523,7 @@ export const CharadesStage: React.FC<CharadesStageProps> = ({ room, user, onErro
                     value={customActorUid}
                     onChange={(e) => setCustomActorUid(e.target.value)}
                   >
-                    {room.members.map((m) => (
+                    {membersList.map((m) => (
                       <option key={m.uid} value={m.uid}>
                         {m.name} ({m.carLabel})
                       </option>

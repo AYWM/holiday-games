@@ -20,6 +20,7 @@ import {
   deleteGameRoom,
   formatRoomCode,
   getDisplayFirstName,
+  getMembersList,
   sendRoomReaction,
   toMillis,
   updateGameRoom,
@@ -52,7 +53,8 @@ export const RoomStage: React.FC<RoomStageProps> = ({
   const [activeToast, setActiveToast] = useState<string | null>(null);
   const [deleting, setDeleting] = useState(false);
 
-  const me = room.members.find((m) => m.uid === user.uid);
+  const membersList = getMembersList(room);
+  const me = room.members?.[user.uid];
   const myCar = me?.carLabel || 'Family Car';
   const isOwner = room.ownerId === user.uid;
 
@@ -204,7 +206,7 @@ export const RoomStage: React.FC<RoomStageProps> = ({
     }
   };
 
-  const uniqueCars = Array.from(new Set(room.members.map((m) => m.carLabel).filter(Boolean)));
+  const uniqueCars = Array.from(new Set(membersList.map((m) => m.carLabel).filter(Boolean)));
 
   return (
     <div className="stage-shell">
@@ -315,7 +317,7 @@ export const RoomStage: React.FC<RoomStageProps> = ({
         >
           <span className="live-dot" />
           <Users size={13} />
-          {room.members.length} · {uniqueCars.length} {uniqueCars.length === 1 ? 'spot' : 'cars'}
+          {membersList.length} · {uniqueCars.length} {uniqueCars.length === 1 ? 'spot' : 'cars'}
         </button>
       </div>
 
@@ -402,8 +404,9 @@ export const RoomStage: React.FC<RoomStageProps> = ({
               {room.gameType === 'charades' &&
                 room.charades.roundPhase === 'acting' &&
                 (isOwner ||
-                  room.charades.actorUid === user.uid ||
-                  room.charades.senderUid === user.uid) && (
+                  (room.teamMode === 'single' &&
+                    (room.charades.actorUid === user.uid ||
+                      room.charades.senderUid === user.uid))) && (
                   <button
                     type="button"
                     className="btn btn-soft btn-full"
@@ -500,7 +503,7 @@ export const RoomStage: React.FC<RoomStageProps> = ({
         >
           <div className="sheet-panel" role="dialog" aria-label="Players and cars in room">
             <div className="sheet-head">
-              <h3>Family Tuned In ({room.members.length})</h3>
+              <h3>Family Tuned In ({membersList.length})</h3>
               <button
                 type="button"
                 className="icon-btn"
@@ -512,7 +515,7 @@ export const RoomStage: React.FC<RoomStageProps> = ({
             </div>
 
             <div className="list-stack">
-              {room.members.map((member) => {
+              {membersList.map((member) => {
                 const team = room.teams.find((t) => t.id === member.teamId);
                 return (
                   <div key={member.uid} className="member-item">

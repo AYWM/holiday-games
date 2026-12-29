@@ -76,7 +76,7 @@ export interface GameRoom {
   teamMode: TeamMode;
   teams: Team[];
   memberUids: string[];
-  members: RoomMember[];
+  members: Record<string, RoomMember>;
   activeTeamIndex: number;
   roundNumber: number;
   timerSeconds: number;
