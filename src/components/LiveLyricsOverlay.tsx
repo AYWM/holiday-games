@@ -31,7 +31,11 @@ import {
   findBestMatchingLine,
   parseLyrics,
 } from '../lib/lyrics';
-import { SingingVoiceDetector, type VoiceLang } from '../lib/voiceDetector';
+import {
+  SingingVoiceDetector,
+  type VoiceLang,
+  type VoiceModelProgress,
+} from '../lib/voiceDetector';
 import { playSoftPop } from '../lib/sound';
 
 interface LiveLyricsOverlayProps {
@@ -46,9 +50,9 @@ interface LiveLyricsOverlayProps {
 }
 
 const LANG_OPTIONS: { code: VoiceLang; label: string }[] = [
-  { code: 'en-IN', label: 'Hinglish' },
-  { code: 'hi-IN', label: 'हिंदी' },
-  { code: 'en-US', label: 'English' },
+  { code: 'hi', label: 'Hinglish' },
+  { code: 'hi-Deva', label: 'हिंदी' },
+  { code: 'en', label: 'English' },
 ];
 
 export const LiveLyricsOverlay: React.FC<LiveLyricsOverlayProps> = ({
@@ -68,11 +72,12 @@ export const LiveLyricsOverlay: React.FC<LiveLyricsOverlayProps> = ({
   const isOwner = room.ownerId === user.uid;
 
   // Local singer/broadcaster states
-  const [lang, setLang] = useState<VoiceLang>('en-IN');
+  const [lang, setLang] = useState<VoiceLang>('hi');
   const [micActive, setMicActive] = useState(false);
   const [voiceActive, setVoiceActive] = useState(false);
   const [audioLevel, setAudioLevel] = useState(0);
   const [speechSupported, setSpeechSupported] = useState(true);
+  const [modelProgress, setModelProgress] = useState<VoiceModelProgress | null>(null);
   const [heardText, setHeardText] = useState('');
   const [manualQuery, setManualQuery] = useState('');
   const [searching, setSearching] = useState(false);
@@ -252,7 +257,7 @@ export const LiveLyricsOverlay: React.FC<LiveLyricsOverlayProps> = ({
     [room.antakshari.currentLetter, pushLiveState],
   );
 
-  // Start / stop Silero VAD + Web Speech when broadcaster overlay opens/closes
+  // Start / stop Telegram TinyASR on-device engine when broadcaster overlay opens/closes
   const stopVoiceEngine = useCallback(async () => {
     if (detectTimerRef.current !== null) {
       window.clearTimeout(detectTimerRef.current);
@@ -267,6 +272,7 @@ export const LiveLyricsOverlay: React.FC<LiveLyricsOverlayProps> = ({
     setMicActive(false);
     setVoiceActive(false);
     setAudioLevel(0);
+    setModelProgress(null);
   }, []);
 
   const startVoiceEngine = useCallback(async () => {
@@ -275,8 +281,16 @@ export const LiveLyricsOverlay: React.FC<LiveLyricsOverlayProps> = ({
     setSpeechSupported(true);
 
     const detector = new SingingVoiceDetector({
+      onModelProgress: (progress) => {
+        if (progress.stage === 'ready' || progress.stage === 'fallback') {
+          setModelProgress(null);
+        } else {
+          setModelProgress(progress);
+        }
+      },
       onEngineReady: () => {
         setMicActive(true);
+        setModelProgress(null);
       },
       onSpeechUnsupported: () => {
         setSpeechSupported(false);
@@ -397,7 +411,7 @@ export const LiveLyricsOverlay: React.FC<LiveLyricsOverlayProps> = ({
   const handleLanguageSwitch = (nextLang: VoiceLang) => {
     playSoftPop();
     setLang(nextLang);
-    detectorRef.current?.setLanguage(nextLang);
+    void detectorRef.current?.setLanguage(nextLang);
   };
 
   const handleSelectLine = async (idx: number) => {
@@ -529,11 +543,15 @@ export const LiveLyricsOverlay: React.FC<LiveLyricsOverlayProps> = ({
               ))}
             </span>
             <span>
-              {micActive
-                ? voiceActive
-                  ? 'Hearing voice · Live to all cars'
-                  : 'Listening for singing...'
-                : 'Starting mic...'}
+              {modelProgress
+                ? modelProgress.stage === 'downloading'
+                  ? `Loading voice pack (${modelProgress.percent}%)`
+                  : 'Preparing voice...'
+                : micActive
+                  ? voiceActive
+                    ? 'Hearing voice · Live to all cars'
+                    : 'Listening for singing...'
+                  : 'Starting mic...'}
             </span>
           </div>
 
@@ -561,6 +579,25 @@ export const LiveLyricsOverlay: React.FC<LiveLyricsOverlayProps> = ({
             </button>
           </div>
         </div>
+
+        {/* One-time on-device voice pack download / load indicator */}
+        {modelProgress && (
+          <div className="model-progress-box" role="status" aria-live="polite">
+            <div className="model-progress-head">
+              <span>{modelProgress.label}</span>
+              <span>{modelProgress.percent}%</span>
+            </div>
+            <div className="model-progress-track">
+              <div
+                className="model-progress-fill"
+                style={{
+                  width: `${Math.max(4, Math.min(100, modelProgress.percent))}%`,
+                  backgroundColor: activeTeam.color,
+                }}
+              />
+            </div>
+          </div>
+        )}
 
         {/* Detected Song & Singer Card */}
         {songTitle ? (

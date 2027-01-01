@@ -442,6 +442,11 @@ app.use(
     setHeaders(res, filePath) {
       if (filePath.endsWith('.html')) {
         res.setHeader('Cache-Control', 'no-cache');
+      } else if (filePath.endsWith('.wasm')) {
+        res.setHeader('Content-Type', 'application/wasm');
+        res.setHeader('Cache-Control', 'public, max-age=604800');
+      } else if (filePath.includes(`${path.sep}tinyasr${path.sep}`)) {
+        res.setHeader('Cache-Control', 'public, max-age=604800');
       }
     },
   }),
